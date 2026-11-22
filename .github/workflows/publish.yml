@@ -109,9 +109,14 @@ jobs:
     - name: Publish Summary
       if: always()
       shell: pwsh
+      env:
+        # 登录步骤是 continue-on-error，失败时这里为空，说明本次走的是 nugetKey 兜底
+        NUGET_OIDC: ${{ steps.nuget-login.outputs.NUGET_API_KEY != '' }}
       run: |
+        $oidc = if ($env:NUGET_OIDC -eq 'true') { 'success' } else { 'failure' }
         $rows = [ordered]@{
           'GitHub Packages' = '${{ steps.ghpackages.outcome }}'
+          'NuGet OIDC'      = $oidc
           'NuGet.org'       = '${{ steps.nuget.outcome }}'
           'GitHub Release'  = '${{ steps.release.outcome }}'
         }
@@ -122,5 +127,6 @@ jobs:
           $lines += "| $k | $($marks[$o]) $o |"
         }
         $lines += ''
+        $lines += '> NuGet OIDC 为 ⚠️ 时表示本次登录失败，已回退到 nugetKey 密钥推送。'
         $lines += '> GitHub Release 仅 tag 推送时创建；手工触发只发包。'
         $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
