@@ -300,6 +300,8 @@ cmd.ExecuteNonQuery();
 | `WalMode` | `WalMode=Full` | WAL 模式（Full/Normal/None） |
 | `ReadOnly` | `ReadOnly=true` | 只读模式 |
 
+> 数据层与 XCode 同进程运行时，XCode 在首次计数发现数据表缺失或为空时会自动丢弃持久化的行数缓存（`Data/DataCache.config`）。清空或恢复数据库目录后，`InitData` 不会再误判“表已有数据”而跳过初始化。
+
 ---
 
 ### 二、时序数据库（ADO.NET + SQL）

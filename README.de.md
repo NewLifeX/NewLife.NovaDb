@@ -298,6 +298,8 @@ cmd.ExecuteNonQuery();
 | `WalMode` | `WalMode=Full` | WAL-Modus (Full/Normal/None) |
 | `ReadOnly` | `ReadOnly=true` | Nur-Lese-Modus |
 
+> Läuft die Datenschicht im selben Prozess wie XCode, verwirft XCode den persistenten Zeilenzahl-Cache (`Data/DataCache.config`), sobald die erste Zählung eine fehlende oder leere Tabelle feststellt. Nach Leeren oder Wiederherstellen des Datenbankordners geht `InitData` daher nicht davon aus, dass die Tabelle bereits gefüllt ist, und überspringt die Initialisierung nicht.
+
 ---
 
 ### 2. Zeitreihen-Datenbank (ADO.NET + SQL)

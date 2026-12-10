@@ -196,7 +196,7 @@ public IOwnerPacket? Get(String key)
     {
         if (!_data.TryGetValue(key, out var index)) return null;
         if (index.IsExpired()) { _data.TryRemove(key, out _); return null; }
-        return ReadValueFromDiskNoLock(index);  // 根据偏移从磁盘读取值
+        return ReadValueFromDiskNoLock(key, index);  // 根据偏移从磁盘读取值
     }
 }
 ```
@@ -232,7 +232,7 @@ public Int64 Inc(String key, Int64 delta = 1, TimeSpan? ttl = null)
         Int64 newValue;
         if (_data.TryGetValue(key, out var index) && !index.IsExpired())
         {
-            using var currentPk = ReadValueFromDiskNoLock(index);
+            using var currentPk = ReadValueFromDiskNoLock(key, index);
             var current = (currentPk != null && currentPk.Length >= 8) ? new SpanReader(currentPk).ReadInt64() : 0L;
             newValue = current + delta;
         }
@@ -259,8 +259,10 @@ public Int64 Inc(String key, Int64 delta = 1, TimeSpan? ttl = null)
 | 模式 | 行为 | 适用场景 |
 |------|------|---------|
 | **Full** | 每次写操作同步刷盘 `Flush(true)` | 强一致性需求 |
-| **Normal** | 定时刷盘（1 秒周期） | 默认模式，平衡性能与持久性 |
+| **Normal** | 定时刷盘（1 秒周期，`Flush()` 推送到操作系统共享缓存） | 默认模式，平衡性能与持久性；其他实例/进程立即可读，但崩溃可能丢最近 1 秒数据 |
 | **None** | 不主动刷盘，由 OS 管理 | 最高写入性能，可能丢失数据 |
+
+> 刷盘只把数据推送到操作系统共享缓存，不对每条记录等待物理介质：同一文件被多个实例/进程打开时，共享缓存里的数据对其他句柄立即可见，而每记录一次物理落盘会把批量吞吐压到磁盘速度。
 
 ### 5.2 启动恢复
 
@@ -281,7 +283,7 @@ Bitcask 模型启动时扫描数据文件重建内存索引，**不加载值数�
 
 ### 5.3 数据压缩（Compact）
 
-随着删除和更新操作积累，数据文件会产生无效记录。`Compact()` 采用**临时文件替换策略**，逐条从旧文件读取存活条目写入临时文件，完成后替换原文件，同时重建内存索引：
+随着删除和更新操作积累，数据文件会产生无效记录。`Compact()` 采用**先快照、再写临时文件、最后原子替换**的策略：
 
 ```csharp
 public void Compact()
@@ -292,24 +294,33 @@ public void Compact()
         using var tempStream = new FileStream(tempPath, ...);
         WriteFileHeader(tempStream);
 
+        // 1. 先在锁内把存活值读成内存快照（含过期时间）
+        var snapshot = new List<KeyValuePair<String, KvEntry>>();
         foreach (var kvp in _data)
         {
             if (kvp.Value.IsExpired()) continue;
-            using var pk = ReadValueFromDiskNoLock(kvp.Value);      // 从旧文件读值
-            var value = pk != null ? pk.GetSpan().ToArray() : [];
-            WriteSetRecordToStream(tempStream, kvp.Key, value, ...); // 写入临时文件
+            using var pk = ReadValueFromDiskNoLock(kvp.Key, kvp.Value);
+            snapshot.Add(new(kvp.Key, new KvEntry { Value = pk?.ReadBytes() ?? [], ExpiresAt = kvp.Value.ExpiresAt }));
         }
 
-        // 关闭旧文件 → 删除旧文件 → 重命名临时文件 → 重建索引
+        var startSeq = _writeSequence;
+
+        // 2. 写临时文件
+        foreach (var kvp in snapshot)
+            WriteSetRecordToStream(tempStream, kvp.Key, kvp.Value.Value, kvp.Value.ExpiresAt);
+
+        // 3. 压缩期间有新写入 → 放弃本次压缩，避免覆盖缓冲里的新记录
+        if (startSeq != _writeSequence) { File.Delete(tempPath); return; }
+
+        // 4. 关闭旧文件 → 原子替换 → 重建索引
         _fileStream.Dispose();
-        File.Delete(_filePath);
-        File.Move(tempPath, _filePath);
+        File.Move(tempPath, _filePath, overwrite: true);
         _fileStream = new FileStream(_filePath, ...);
     }
 }
 ```
 
-**优势**：每次仅一条记录在内存中，适合大文件场景，避免一次性加载全部值到内存。
+**要点**：必须整份读快照后再写，边读边写一旦文件流被关闭/替换就会读到不完整数据并抛“数据文件已损坏”，且快照丢失过期时间会让 TTL 键退化为永久键；压缩期间的新写入只存在于内存缓冲，若不放弃替换会被直接覆盖。
 
 #### 自动压缩
 

@@ -298,6 +298,8 @@ cmd.ExecuteNonQuery();
 | `WalMode` | `WalMode=Full` | Modo WAL (Full/Normal/None) |
 | `ReadOnly` | `ReadOnly=true` | Modo somente leitura |
 
+> Quando a camada de dados é executada no mesmo processo do XCode, o XCode descarta o cache persistente de contagem de linhas (`Data/DataCache.config`) assim que a primeira contagem detecta tabela ausente ou vazia. Assim, após limpar ou restaurar a pasta do banco, o `InitData` não considera mais que a tabela já está preenchida nem pula a inicialização.
+
 ---
 
 ### 2. Banco de Dados de Séries Temporais (ADO.NET + SQL)

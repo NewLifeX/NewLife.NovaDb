@@ -298,6 +298,8 @@ cmd.ExecuteNonQuery();
 | `WalMode` | `WalMode=Full` | WAL 모드(Full/Normal/None) |
 | `ReadOnly` | `ReadOnly=true` | 읽기 전용 모드 |
 
+> 데이터 계층이 XCode와 같은 프로세스에서 실행될 때 XCode는 첫 카운트에서 테이블이 없거나 비어 있음을 확인하면 영속 행 수 캐시(`Data/DataCache.config`)를 버립니다. 따라서 데이터베이스 폴더를 비우거나 복원해도 `InitData`가 "테이블에 이미 데이터가 있다"고 잘못 판단해 초기화를 건너뛰지 않습니다.
+
 ---
 
 ### 2. 시계열 데이터베이스 (ADO.NET + SQL)

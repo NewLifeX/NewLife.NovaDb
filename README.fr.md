@@ -298,6 +298,8 @@ cmd.ExecuteNonQuery();
 | `WalMode` | `WalMode=Full` | Mode WAL (Full/Normal/None) |
 | `ReadOnly` | `ReadOnly=true` | Mode lecture seule |
 
+> Lorsque la couche de données s'exécute dans le même processus que XCode, XCode abandonne le cache persistant du nombre de lignes (`Data/DataCache.config`) dès que le premier comptage détecte une table absente ou vide. Après avoir vidé ou restauré le dossier de la base, `InitData` ne croit donc plus que la table contient déjà des données.
+
 ---
 
 ### 2. Base de données de séries temporelles (ADO.NET + SQL)

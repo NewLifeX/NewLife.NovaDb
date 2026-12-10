@@ -298,6 +298,8 @@ cmd.ExecuteNonQuery();
 | `WalMode` | `WalMode=Full` | WAL モード（Full/Normal/None） |
 | `ReadOnly` | `ReadOnly=true` | 読み取り専用モード |
 
+> データ層が XCode と同じプロセスで動作する場合、XCode は最初のカウント時にテーブルが存在しないか空であると判明した時点で、永続化された行数キャッシュ（`Data/DataCache.config`）を破棄します。データベースフォルダーを空にしたり復元したりしても、`InitData` が「テーブルに既にデータがある」と誤判定して初期化をスキップすることはありません。
+
 ---
 
 ### 2. 時系列データベース（ADO.NET + SQL）

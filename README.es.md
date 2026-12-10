@@ -298,6 +298,8 @@ cmd.ExecuteNonQuery();
 | `WalMode` | `WalMode=Full` | Modo WAL (Full/Normal/None) |
 | `ReadOnly` | `ReadOnly=true` | Modo de solo lectura |
 
+> Cuando la capa de datos se ejecuta en el mismo proceso que XCode, XCode descarta la caché persistente de recuentos de filas (`Data/DataCache.config`) en cuanto el primer recuento detecta que la tabla no existe o está vacía. Así, tras vaciar o restaurar la carpeta de la base de datos, `InitData` ya no cree que la tabla está llena y omita la inicialización.
+
 ---
 
 ### 2. Base de datos de series temporales (ADO.NET + SQL)

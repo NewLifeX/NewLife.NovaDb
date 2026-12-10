@@ -298,6 +298,8 @@ cmd.ExecuteNonQuery();
 | `WalMode` | `WalMode=Full` | WAL 模式（Full/Normal/None） |
 | `ReadOnly` | `ReadOnly=true` | 唯讀模式 |
 
+> 資料層與 XCode 同進程執行時，XCode 在首次計數發現資料表缺失或為空時會自動丟棄持久化的列數快取（`Data/DataCache.config`）。清空或還原資料庫目錄後，`InitData` 不會再誤判「表已有資料」而跳過初始化。
+
 ---
 
 ### 二、時序資料庫（ADO.NET + SQL）

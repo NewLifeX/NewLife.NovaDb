@@ -296,6 +296,8 @@ cmd.ExecuteNonQuery();
 | `WalMode` | `WalMode=Full` | WAL mode (Full/Normal/None) |
 | `ReadOnly` | `ReadOnly=true` | Read-only mode |
 
+> When the data layer runs in the same process as XCode, XCode drops its persisted row-count cache (`Data/DataCache.config`) as soon as the first count finds the table missing or empty. An emptied or restored database folder therefore never makes `InitData` believe the table is already populated.
+
 ---
 
 ### 2. Time-Series Database (ADO.NET + SQL)
