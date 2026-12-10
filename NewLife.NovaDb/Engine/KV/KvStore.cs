@@ -517,7 +517,8 @@ public partial class KvStore : IDisposable
                 if (String.IsNullOrEmpty(kvp.Key)) continue;
 
                 var value = kvp.Value == null ? ReadOnlySpan<Byte>.Empty : new ReadOnlySpan<Byte>(kvp.Value);
-                var valueOffset = WriteSetRecordNoLock(kvp.Key, value, expiresAt);
+                // 批内统一落盘一次：逐条刷盘会把批量写入吞吐压到磁盘速度
+                var valueOffset = WriteSetRecordNoLock(kvp.Key, value, expiresAt, autoFlush: false);
                 _data[kvp.Key] = new KvEntry
                 {
                     ValueOffset = valueOffset,
@@ -525,6 +526,10 @@ public partial class KvStore : IDisposable
                     ExpiresAt = expiresAt,
                 };
             }
+
+            // 批量落盘：把整批数据推送到共享缓存（其他实例/进程立即可读），再按 WAL 模式决定是否物理刷盘
+            FlushNoLock();
+            FlushByWalMode();
 
             TryAutoCompactNoLock();
         }

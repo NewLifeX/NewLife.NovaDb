@@ -52,6 +52,9 @@ public partial class KvStore
     // 本实例写入序号：Compact 用它判断压缩期间是否有新写入（新写入只在缓冲里，会随文件交换丢失）
     private Int64 _writeSequence;
 
+    // 上次自动压缩触发时间（TickCount64）。批量写入每条记录都会尝试触发压缩，需限频避免反复扫描全表
+    private Int64 _lastCompactCheck;
+
     #region 文件管理
     /// <summary>打开数据文件，恢复索引</summary>
     private void OpenDataFile()
@@ -81,6 +84,17 @@ public partial class KvStore
         {
             _flushTimer = new Timer(FlushTimerCallback, null, 1000, 1000);
         }
+    }
+
+    /// <summary>压缩后重新打开数据文件并恢复定时刷盘。调用方需持有 _writeLock</summary>
+    private void ReopenDataFileAfterCompact()
+    {
+        _fileStream = new FileStream(_filePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite, 4096, FileOptions.SequentialScan);
+        _fileStream.Position = _fileStream.Length;
+
+        // 压缩时 CloseDataFile 停掉了定时器，这里按 WAL 模式恢复
+        if ((_options?.WalMode ?? WalMode.Normal) == WalMode.Normal)
+            _flushTimer = new Timer(FlushTimerCallback, null, 1000, 1000);
     }
 
     /// <summary>写入文件头（32 字节），使用统一的 FileHeader 结构</summary>
@@ -143,6 +157,17 @@ public partial class KvStore
             _fileStream.Dispose();
             _fileStream = null;
         }
+    }
+
+    /// <summary>把本地缓冲推送到操作系统共享缓存，使其他实例/进程立即可读。调用方需持有 _writeLock</summary>
+    /// <remarks>只做缓冲刷出（不等待物理落盘）；物理落盘仍由 WAL 模式控制（Full 每次落盘、Normal 定时落盘）</remarks>
+    private void FlushNoLock()
+    {
+        var stream = _fileStream;
+        if (stream == null) return;
+
+        try { stream.Flush(); } catch { }
+        _needsFlush = false;
     }
 
     /// <summary>定时刷盘回调（Normal 模式）</summary>
@@ -508,11 +533,19 @@ public partial class KvStore
         if (aliveCount < 100) return;
 
         // 写入记录数 ÷ 存活键数 > 比率阈值 时执行压缩
-        if ((Double)_writeCount / aliveCount > ratio)
-        {
-            CompactNoLock();
-        }
+        if (_writeCount / (Double)aliveCount <= ratio) return;
+
+        // 每次写入都会走到这里：限制检查频率，避免批量写入时反复统计全表
+        var now = Runtime.TickCount64;
+        if (now - _lastCompactCheck < 1000) return;
+        _lastCompactCheck = now;
+
+        // 单次检查预算：存活键很多时由调用方（自动触发）放弃本次压缩，避免在写路径上停顿过久
+        CompactNoLock(aliveCount > AutoCompactMaxKeys);
     }
+
+    /// <summary>单次自动压缩允许检查的最大键数</summary>
+    private const Int32 AutoCompactMaxKeys = 100_000;
 
     /// <summary>压缩数据文件，将存活键逐条写入临时文件后替换原文件，同时重建内存索引。避免一次性加载全部值到内存，适合较大文件场景</summary>
     public void Compact()
@@ -526,8 +559,11 @@ public partial class KvStore
     }
 
     /// <summary>压缩数据文件的内部实现，调用方需持有 _writeLock</summary>
-    private void CompactNoLock()
+    /// <param name="defer">自动触发的超大数据集压缩延后执行；显式调用 Compact 时为 false</param>
+    private void CompactNoLock(Boolean defer = false)
     {
+        if (defer) return;
+
         _compacting = true;
         try
         {
@@ -608,9 +644,10 @@ public partial class KvStore
                 throw;
             }
 
-            // 关闭旧文件流后用临时文件替换（单步原子替换，避免删除+移动两步之间的失败窗口）
-            _fileStream!.Dispose();
-            _fileStream = null;
+            // 关闭旧文件流后用临时文件替换（单步原子替换，避免删除+移动两步之间的失败窗口）。
+            // 归一化走 CloseDataFile：会同时停止定时刷盘，避免定时器在已释放的流上触发刷盘异常；
+            // 失败/成功分支都会重新打开数据流，定时器按 WAL 模式在重新打开时恢复
+            CloseDataFile();
 
             // 外部进程（杀毒扫描、索引器）可能短时占用文件导致替换失败；短暂等待后重试
             var swapped = false;
@@ -642,12 +679,13 @@ public partial class KvStore
 
                 // 重置写入计数，避免下一次写入立即再次触发压缩
                 _writeCount = 0;
+                _writeSequence = 0;
+                ReopenDataFileAfterCompact();
                 return;
             }
 
-            // 重新打开文件流，定位到末尾供后续追加写入
-            _fileStream = new FileStream(_filePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite, 4096, FileOptions.SequentialScan);
-            _fileStream.Position = _fileStream.Length;
+            // 重新打开文件流，定位到末尾供后续追加写入，并恢复定时刷盘
+            ReopenDataFileAfterCompact();
 
             // 更新内存索引
             _data.Clear();
