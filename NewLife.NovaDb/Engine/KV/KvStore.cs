@@ -159,7 +159,7 @@ public partial class KvStore : IDisposable
             }
 
             // 从磁盘读取值
-            return ReadValueFromDiskNoLock(index);
+            return ReadValueFromDiskNoLock(key, index);
         }
     }
 
@@ -188,7 +188,7 @@ public partial class KvStore : IDisposable
                 return false;
             }
 
-            value = ReadValueFromDiskNoLock(index);
+            value = ReadValueFromDiskNoLock(key, index);
             return true;
         }
     }
@@ -357,7 +357,7 @@ public partial class KvStore : IDisposable
 
             if (_data.TryGetValue(key, out var index))
             {
-                oldValue = index.IsExpired() ? null : ReadValueFromDiskNoLock(index);
+                oldValue = index.IsExpired() ? null : ReadValueFromDiskNoLock(key, index);
                 expiresAt = ttl.HasValue ? DateTime.UtcNow.Add(ttl.Value) : index.ExpiresAt;
             }
             else
@@ -396,7 +396,7 @@ public partial class KvStore : IDisposable
             if (_data.TryGetValue(key, out var index) && !index.IsExpired())
             {
                 // 从磁盘读取当前值并递增（二进制 Int64）
-                using var currentPk = ReadValueFromDiskNoLock(index);
+                using var currentPk = ReadValueFromDiskNoLock(key, index);
                 var current = (currentPk != null && currentPk.Length >= 8) ? new SpanReader(currentPk).ReadInt64() : 0L;
                 newValue = current + delta;
                 expiresAt = index.ExpiresAt;
@@ -443,7 +443,7 @@ public partial class KvStore : IDisposable
             if (_data.TryGetValue(key, out var index) && !index.IsExpired())
             {
                 // 从磁盘读取当前值并递增（二进制 Double）
-                using var currentPk = ReadValueFromDiskNoLock(index);
+                using var currentPk = ReadValueFromDiskNoLock(key, index);
                 var current = (currentPk != null && currentPk.Length >= 8) ? new SpanReader(currentPk).ReadDouble() : 0d;
                 newValue = current + delta;
                 expiresAt = index.ExpiresAt;
@@ -493,7 +493,7 @@ public partial class KvStore : IDisposable
                     if (index.IsExpired())
                         _data.TryRemove(key, out _);
                     else
-                        result[key] = ReadValueFromDiskNoLock(index);
+                        result[key] = ReadValueFromDiskNoLock(key, index);
                 }
             }
         }
@@ -606,7 +606,7 @@ public partial class KvStore : IDisposable
             var newExpiresAt = ttl == TimeSpan.Zero ? DateTime.MaxValue : DateTime.UtcNow.Add(ttl);
 
             // 从磁盘读取当前值，以新 TTL 重新追加写入
-            using var valuePk = ReadValueFromDiskNoLock(index);
+            using var valuePk = ReadValueFromDiskNoLock(key, index);
             var value = valuePk == null ? ReadOnlySpan<Byte>.Empty : new ReadOnlySpan<Byte>(valuePk.ReadBytes());
             var valueOffset = WriteSetRecordNoLock(key, value, newExpiresAt);
             _data[key] = new KvEntry

@@ -18,6 +18,9 @@ public struct KvEntry
     /// <summary>过期时间（UTC）。DateTime.MaxValue 表示永不过期</summary>
     public DateTime ExpiresAt;
 
+    /// <summary>鍐呭瓨涓殑鍊煎揩鐓с€備粎鍦?Compact 蹇収闃舵涓存椂浣跨敤锛屽父椹荤储寮曚腑鎭掍负 null</summary>
+    public Byte[]? Value;
+
     /// <summary>检查是否已过期</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly Boolean IsExpired() => ExpiresAt < DateTime.MaxValue && DateTime.UtcNow >= ExpiresAt;

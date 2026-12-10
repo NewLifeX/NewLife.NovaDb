@@ -49,6 +49,9 @@ public partial class KvStore
     private Int64 _writeCount;              // 从启动或上次 Compact 以来的写入记录数（Set/Delete/Clear）
     private volatile Boolean _compacting;   // 正在执行 Compact，避免重入
 
+    // 本实例写入序号：Compact 用它判断压缩期间是否有新写入（新写入只在缓冲里，会随文件交换丢失）
+    private Int64 _writeSequence;
+
     #region 文件管理
     /// <summary>打开数据文件，恢复索引</summary>
     private void OpenDataFile()
@@ -149,7 +152,8 @@ public partial class KvStore
 
         try
         {
-            _fileStream.Flush(true);
+            // 定时刷盘只把数据推送到操作系统共享缓存：其他实例/进程立即可读，同时避免每秒一次耗时几十毫秒的物理落盘
+            _fileStream.Flush();
             _needsFlush = false;
         }
         catch { }
@@ -167,6 +171,7 @@ public partial class KvStore
     {
         var valueOffset = WriteSetRecordToStream(_fileStream!, key, value, expiresAt);
         _writeCount++;
+        _writeSequence++;
         if (autoFlush) FlushByWalMode();
         return valueOffset;
     }
@@ -250,6 +255,7 @@ public partial class KvStore
         }
 
         _writeCount++;
+        _writeSequence++;
         FlushByWalMode();
     }
 
@@ -278,6 +284,7 @@ public partial class KvStore
         }
 
         _writeCount++;
+        _writeSequence++;
         FlushByWalMode();
     }
 
@@ -286,7 +293,11 @@ public partial class KvStore
     {
         var walMode = _options?.WalMode ?? WalMode.Normal;
         if (walMode == WalMode.Full)
+        {
+            // Full 模式每次写入即落盘：Flush(true) 同时把数据推送到共享缓存（其他进程立即可读）并等待物理落盘
             _fileStream!.Flush(true);
+            _needsFlush = false;
+        }
         else if (walMode == WalMode.Normal)
             _needsFlush = true;
         // None 模式：不主动刷盘
@@ -295,9 +306,10 @@ public partial class KvStore
 
     #region 磁盘读取
     /// <summary>从磁盘读取值数据，返回池化数据包（调用方需持有 _writeLock）</summary>
+    /// <param name="key">键。索引过期后用于按重建后的新偏移重新定位</param>
     /// <param name="index">索引条目</param>
     /// <returns>池化数据包，null 表示存储的值为 null。调用方用完后需 Dispose 归还到池中</returns>
-    private IOwnerPacket? ReadValueFromDiskNoLock(KvEntry index)
+    private IOwnerPacket? ReadValueFromDiskNoLock(String key, KvEntry index)
     {
         if (index.ValueLength <= 0) return null;
 
@@ -547,13 +559,29 @@ public partial class KvStore
                 tempStream.Write(headerBuf, 0, headerBuf.Length);
 #endif
 
+                // 先快照再写：边读边写时文件流一经关闭/替换就会读到不完整数据；
+                // 过期时间必须随快照保存，否则压缩后 TTL 键会退化为永久键；
+                // 重放期间其他键写入的内存值快照要一并保留，否则压缩后只剩索引、再读会误判数据损坏
+                var snapshot = new List<KeyValuePair<String, KvEntry>>(_data.Count);
                 foreach (var kvp in _data)
                 {
                     if (kvp.Value.IsExpired()) continue;
 
-                    using var pk = ReadValueFromDiskNoLock(kvp.Value);
-                    var value = pk != null ? pk.GetSpan() : ReadOnlySpan<Byte>.Empty;
+                    using var pk = ReadValueFromDiskNoLock(kvp.Key, kvp.Value);
+                    snapshot.Add(new KeyValuePair<String, KvEntry>(kvp.Key, new KvEntry
+                    {
+                        Value = pk != null ? pk.ReadBytes() : [],
+                        ExpiresAt = kvp.Value.ExpiresAt,
+                    }));
+                }
 
+                // 快照只含压缩开始时已在文件里的值；压缩过程耗时不短，期间本实例其他写入留在缓冲里，
+                // 既不进临时文件也不在快照中，交换文件后这些记录会丢失。记录写入序号，交换前再确认一次
+                var startSeq = _writeSequence;
+
+                foreach (var kvp in snapshot)
+                {
+                    var value = kvp.Value.Value ?? [];
                     var valueOffset = WriteSetRecordToStream(tempStream, kvp.Key, value, kvp.Value.ExpiresAt);
                     newEntries[kvp.Key] = new KvEntry
                     {
@@ -564,6 +592,14 @@ public partial class KvStore
                 }
 
                 tempStream.Flush(true);
+
+                if (startSeq != _writeSequence)
+                {
+                    // 压缩期间有新写入：放弃本次压缩，保留旧文件与内存索引，后续按写入计数再次触发
+                    try { File.Delete(tempPath); } catch { }
+                    _writeCount = 0;
+                    return;
+                }
             }
             catch
             {
