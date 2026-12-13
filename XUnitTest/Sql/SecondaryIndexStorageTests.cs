@@ -286,7 +286,7 @@ public class SecondaryIndexStorageTests : IDisposable
         Assert.Null(index.TryGet("missing"));
         Assert.False(index.IsOrderedLoaded);
 
-        // 编码时字符串统一大写，因此 “A” 只匹配键值大小写不敏感的 “a”，不会命中 “b” 等其它键
+        // 编码归一后 “A” 与 “a” 落到同一存储键，不会命中 “b” 等其它键
         Assert.Equal(new Object[] { 1 }, index.TryGet("A")!.ToArray());
         Assert.Equal(1, index.CountKey("A"));
 

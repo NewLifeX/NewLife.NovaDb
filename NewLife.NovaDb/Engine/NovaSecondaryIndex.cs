@@ -227,15 +227,27 @@ internal sealed class NovaSecondaryIndex : IDisposable
     /// </remarks>
     public List<Object>? TryGet(Object key)
     {
-        var value = _hash.GetFirstValue(EncodeKey(key));
+        var forward = EncodeKey(key);
+        var value = _hash.GetFirstValue(forward);
         if (value == 0) value = FindCaseInsensitiveValue(key);
         if (value == 0) return null;
 
         var result = new List<Object>();
-        while (value != 0)
+        ReadValueChain(value, null, result);
+
+        // 回查可能同时命中大小写不同的多个存储键，这里按主键去重，保证与全表扫描的集合语义一致
+        if (ContainsString(key))
         {
-            result.Add(DecodePrimaryKey(_hash.ReadValue(value)));
-            value = _hash.GetNextValue(value);
+            var seen = new HashSet<Object>(result);
+            foreach (var storedKey in GetCaseInsensitiveKeys(key))
+            {
+                if (BytesEqual(storedKey, forward)) continue;
+
+                var other = _hash.GetFirstValue(storedKey);
+                if (other == 0) continue;
+
+                ReadValueChain(other, seen, result);
+            }
         }
 
         return result;
@@ -271,7 +283,7 @@ internal sealed class NovaSecondaryIndex : IDisposable
     /// </remarks>
     private List<Byte[]> GetCaseInsensitiveKeys(Object key)
     {
-        var cacheKey = Convert.ToString(key, CultureInfo.InvariantCulture) ?? String.Empty;
+        var cacheKey = ToCacheKey(key);
         if (_caseInsensitiveKeys.TryGetValue(cacheKey, out var cached)) return cached;
 
         var matches = new List<Byte[]>();
@@ -279,12 +291,66 @@ internal sealed class NovaSecondaryIndex : IDisposable
         {
             var decoded = _keyCodec.Decode(storedKey, 0, storedKey.Length);
             if (decoded == null) continue;
-            if (_keyCodec.CompareDecoded(decoded, key) == 0) matches.Add(storedKey);
+            if (KeyEqualsIgnoreCase(decoded, key)) matches.Add(storedKey);
         }
 
         _caseInsensitiveKeys[cacheKey] = matches;
 
         return matches;
+    }
+
+    /// <summary>比较两个索引键是否逐分量大小写不敏感相等</summary>
+    /// <param name="storedKey">存储键（单列为标量，联合索引为数组）</param>
+    /// <param name="queryKey">查询键</param>
+    /// <returns>相等返回 true</returns>
+    private static Boolean KeyEqualsIgnoreCase(Object? storedKey, Object? queryKey)
+    {
+        if (storedKey is Object?[] storedParts || queryKey is Object?[] queryParts)
+        {
+            if (storedKey is not Object?[] left || queryKey is not Object?[] right) return false;
+            if (left.Length != right.Length) return false;
+
+            for (var i = 0; i < left.Length; i++)
+            {
+                if (!PartEqualsIgnoreCase(left[i], right[i])) return false;
+            }
+
+            return true;
+        }
+
+        return PartEqualsIgnoreCase(storedKey, queryKey);
+    }
+
+    /// <summary>比较两个键分量是否大小写不敏感相等</summary>
+    private static Boolean PartEqualsIgnoreCase(Object? left, Object? right)
+    {
+        if (left is String leftText && right is String rightText)
+            return String.Equals(leftText, rightText, StringComparison.OrdinalIgnoreCase);
+
+        return ComparableObject.CompareValues(left, right) == 0;
+    }
+
+    /// <summary>把索引键转成缓存用的字符串标识</summary>
+    private static String ToCacheKey(Object key)
+    {
+        if (key is Object?[] parts)
+            return String.Join("\u0001", parts.Select(e => Convert.ToString(e, CultureInfo.InvariantCulture) ?? String.Empty));
+
+        return Convert.ToString(key, CultureInfo.InvariantCulture) ?? String.Empty;
+    }
+
+    /// <summary>读取值链中的主键，按去重集合过滤后追加到结果</summary>
+    /// <param name="valueOffset">值链头偏移</param>
+    /// <param name="seen">去重集合，null 表示不去重</param>
+    /// <param name="result">结果列表</param>
+    private void ReadValueChain(Int64 valueOffset, HashSet<Object>? seen, List<Object> result)
+    {
+        while (valueOffset != 0)
+        {
+            var pk = DecodePrimaryKey(_hash.ReadValue(valueOffset));
+            if (seen == null || seen.Add(pk)) result.Add(pk);
+            valueOffset = _hash.GetNextValue(valueOffset);
+        }
     }
 
     /// <summary>判断索引键是否包含字符串分量（联合索引为数组，需逐元素检查）</summary>
