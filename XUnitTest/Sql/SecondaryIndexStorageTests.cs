@@ -289,7 +289,6 @@ public class SecondaryIndexStorageTests : IDisposable
         // 编码归一后 “A” 与 “a” 落到同一存储键，不会命中 “b” 等其它键
         Assert.Equal(new Object[] { 1 }, index.TryGet("A")!.ToArray());
         Assert.Equal(1, index.CountKey("A"));
-
         // 范围/排序才触发跳表构建
         var ordered = index.EnsureOrdered();
         Assert.True(index.IsOrderedLoaded);
@@ -299,6 +298,30 @@ public class SecondaryIndexStorageTests : IDisposable
         index.Add("d", 4);
         index.Remove("B", 2);
         Assert.Equal(new[] { "A", "C", "d" }, ordered.GetAll().Select(e => Convert.ToString(e.Key.Value)).ToArray());
+    }
+
+    [Fact(DisplayName = "旧基线未归一字符串键大小写不敏感命中且计数一致")]
+    public void LegacyKeysMatchIgnoreCase()
+    {
+        var file = Path.Combine(_testDir, "legacy.hidx");
+        var codec = new DefaultDataCodec();
+        var indexDef = new IndexDefinition("idx_legacy", ["code", "d"]);
+
+        using var index = NovaSecondaryIndex.Open(file, indexDef, codec, [DataType.String, DataType.Int32], DataType.Int32);
+
+        // 直接以原始键写入，模拟旧基线回放出的未归一字符串条目
+        index.Add(new Object?[] { "a", 1 }, 1);
+        index.Add(new Object?[] { "a", 1 }, 2);
+        index.Add(new Object?[] { "b", 1 }, 3);
+
+        Assert.Equal(new Object[] { 1, 2 }, index.TryGet(new Object?[] { "A", 1 })!.OrderBy(e => e).ToArray());
+        Assert.Equal(2, index.CountKeyIgnoreCase(new Object?[] { "A", 1 }));
+        Assert.Equal(1, index.CountKeyIgnoreCase(new Object?[] { "B", 1 }));
+        Assert.Equal(0, index.CountKeyIgnoreCase(new Object?[] { "C", 1 }));
+
+        // 新条目已归一，与新查询合并命中并去重
+        index.Add(new Object?[] { "A", 1 }, 2);
+        Assert.Equal(new Object[] { 1, 2 }, index.TryGet(new Object?[] { "a", 1 })!.OrderBy(e => e).ToArray());
     }
 
     [Fact(DisplayName = "二级索引重开后哈希文件恢复全部条目")]

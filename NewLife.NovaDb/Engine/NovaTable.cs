@@ -1205,7 +1205,7 @@ public partial class NovaTable : IDisposable
             var normalized = NormalizeIndexValue(key);
             if (normalized == null) return 0;
 
-            return idx.CountKey(normalized);
+            return idx.CountKeyIgnoreCase(normalized);
         }
     }
 
@@ -1238,7 +1238,7 @@ public partial class NovaTable : IDisposable
             }
 
             // 无下一列范围时前缀已是完整键：直接按哈希字典计数，无需构建有序表（前缀等值 COUNT 的主要形态）
-            if (!hasLower && !hasUpper && prefix.Length == indexDef.Columns.Count) return idx.CountKey(prefix);
+            if (!hasLower && !hasUpper && prefix.Length == indexDef.Columns.Count) return idx.CountKeyIgnoreCase(prefix);
 
             var lowerKey = hasLower ? NormalizeIndexValue(lower) : null;
             var upperKey = hasUpper ? NormalizeIndexValue(upper) : null;

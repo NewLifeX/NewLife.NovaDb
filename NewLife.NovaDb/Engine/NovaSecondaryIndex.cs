@@ -233,12 +233,13 @@ internal sealed class NovaSecondaryIndex : IDisposable
         if (value == 0) return null;
 
         var result = new List<Object>();
-        ReadValueChain(value, null, result);
 
-        // 回查可能同时命中大小写不同的多个存储键，这里按主键去重，保证与全表扫描的集合语义一致
+        // 字符串键可能有大小写不同的多个存储键（未归一的旧条目），必须合并后按主键去重，才与全表扫描的集合语义一致
         if (ContainsString(key))
         {
-            var seen = new HashSet<Object>(result);
+            var seen = new HashSet<Object>();
+            ReadValueChain(value, seen, result);
+
             foreach (var storedKey in GetCaseInsensitiveKeys(key))
             {
                 if (BytesEqual(storedKey, forward)) continue;
@@ -249,6 +250,10 @@ internal sealed class NovaSecondaryIndex : IDisposable
                 ReadValueChain(other, seen, result);
             }
         }
+        else
+        {
+            ReadValueChain(value, null, result);
+        }
 
         return result;
     }
@@ -257,6 +262,26 @@ internal sealed class NovaSecondaryIndex : IDisposable
     /// <param name="key">索引键值</param>
     /// <returns>条目数</returns>
     public Int32 CountKey(Object key) => (Int32)_hash.GetValueCount(EncodeKey(key));
+
+    /// <summary>按键值大小写不敏感统计条目数，逐分量比较存储键，包含未归一的旧条目</summary>
+    /// <param name="key">索引键值</param>
+    /// <returns>条目数</returns>
+    /// <remarks>COUNT 快路径直接读哈希值链，不走回查，需单独提供大小写不敏感的计数以兼容旧条目</remarks>
+    public Int32 CountKeyIgnoreCase(Object key)
+    {
+        var count = CountKey(key);
+        if (!ContainsString(key)) return count;
+
+        var forward = EncodeKey(key);
+        foreach (var storedKey in GetCaseInsensitiveKeys(key))
+        {
+            if (BytesEqual(storedKey, forward)) continue;
+
+            count += _hash.GetValueCount(storedKey);
+        }
+
+        return count;
+    }
 
     /// <summary>按键值大小写不敏感比较回查字符串键，弥补哈希字节精确匹配的缺口</summary>
     /// <param name="key">查询键值</param>
