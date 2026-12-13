@@ -421,4 +421,40 @@ public class CompositeIndexTests : IDisposable
         using var afterDelete = txManager.BeginTransaction();
         Assert.Equal(1, table.CountVisibleRows(afterDelete, keys));
     }
+
+    [Fact(DisplayName = "字符串索引键大小写不敏感：小写写入后大小写等值查询与索引计数一致")]
+    public void StringIndexKey_IsCaseInsensitive()
+    {
+        _engine.Execute("CREATE TABLE fee (id INT PRIMARY KEY, code VARCHAR(20), stat_date INT)");
+        _engine.Execute("CREATE INDEX ix_code_date ON fee (code, stat_date)");
+        _engine.Execute("INSERT INTO fee (id, code, stat_date) VALUES (1, 'x', 20261201)");
+        _engine.Execute("INSERT INTO fee (id, code, stat_date) VALUES (2, 'x', 20261202)");
+
+        var countSql = "SELECT COUNT(*) FROM fee WHERE code = 'x' AND stat_date = 20261201";
+        var upperSql = "SELECT COUNT(*) FROM fee WHERE code = 'X' AND stat_date = 20261201";
+
+        Assert.Equal(1, Convert.ToInt32(_engine.Execute(countSql).GetScalar()));
+        Assert.Equal(1, Convert.ToInt32(_engine.Execute(upperSql).GetScalar()));
+        Assert.Equal(2, Convert.ToInt32(_engine.Execute("SELECT COUNT(*) FROM fee WHERE code = 'x'").GetScalar()));
+
+        // 非 COUNT 的等值查询走索引回表，必须同样大小写不敏感
+        var rows = _engine.Execute("SELECT id FROM fee WHERE code = 'x' AND stat_date = 20261202").Rows;
+        Assert.Single(rows);
+        Assert.Equal(2, Convert.ToInt32(rows[0][0]));
+
+        _engine.Execute("DROP INDEX ix_code_date ON fee");
+        Assert.Equal(1, Convert.ToInt32(_engine.Execute(countSql).GetScalar()));
+    }
+
+    [Fact(DisplayName = "单列字符串索引大小写不敏感，且重开后仍一致")]
+    public void StringSingleColumnIndex_IsCaseInsensitive()
+    {
+        _engine.Execute("CREATE TABLE t (id INT PRIMARY KEY, name VARCHAR(20))");
+        _engine.Execute("CREATE INDEX idx_name ON t (name)");
+        _engine.Execute("INSERT INTO t (id, name) VALUES (1, 'Alice')");
+        _engine.Execute("INSERT INTO t (id, name) VALUES (2, 'alice')");
+
+        Assert.Equal(2, Convert.ToInt32(_engine.Execute("SELECT COUNT(*) FROM t WHERE name = 'alice'").GetScalar()));
+        Assert.Equal(2, Convert.ToInt32(_engine.Execute("SELECT COUNT(*) FROM t WHERE name = 'ALICE'").GetScalar()));
+    }
 }

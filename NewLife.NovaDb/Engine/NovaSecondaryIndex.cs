@@ -1,3 +1,4 @@
+using System.Globalization;
 using NewLife.NovaDb.Core;
 using NewLife.NovaDb.Storage;
 
@@ -20,6 +21,9 @@ internal sealed class NovaSecondaryIndex : IDisposable
     private MmfHashIndex _hash;
     private SkipList<ComparableObject, List<ComparableObject>>? _ordered;
     private Boolean _disposed;
+
+    // 大小写不敏感回查缓存：查询键字节 → 命中的存储键字节集合。只在字符串键未命中时建立，键值变动不频繁，按需重建
+    private readonly Dictionary<String, List<Byte[]>> _caseInsensitiveKeys = [];
 
     /// <summary>索引名称</summary>
     public String Name { get; }
@@ -109,6 +113,7 @@ internal sealed class NovaSecondaryIndex : IDisposable
     {
         if (_disposed) throw new ObjectDisposedException(nameof(NovaSecondaryIndex));
 
+        _caseInsensitiveKeys.Clear();
         _hash.Apply([MmfHashChange.Add(EncodeKey(key), EncodePrimaryKey(primaryKey), dedupe)]);
 
         if (_ordered != null) AddOrdered(key, primaryKey);
@@ -121,6 +126,7 @@ internal sealed class NovaSecondaryIndex : IDisposable
     {
         if (_disposed) throw new ObjectDisposedException(nameof(NovaSecondaryIndex));
 
+        _caseInsensitiveKeys.Clear();
         _hash.Apply([MmfHashChange.RemoveValue(EncodeKey(key), EncodePrimaryKey(primaryKey))]);
 
         if (_ordered != null) RemoveOrdered(key, primaryKey);
@@ -133,6 +139,8 @@ internal sealed class NovaSecondaryIndex : IDisposable
     public void AddRange(IEnumerable<(Object Key, Object PrimaryKey)> entries, Int64 appliedOffset = -1, Boolean dedupe = false)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(NovaSecondaryIndex));
+
+        _caseInsensitiveKeys.Clear();
 
         var changes = new List<MmfHashChange>(4096);
         foreach (var (key, pk) in entries)
@@ -167,6 +175,7 @@ internal sealed class NovaSecondaryIndex : IDisposable
     {
         if (_readOnly) return;
 
+        _caseInsensitiveKeys.Clear();
         _hash.Truncate();
         _ordered?.Clear();
     }
@@ -184,6 +193,7 @@ internal sealed class NovaSecondaryIndex : IDisposable
         if (dead < minDeadBytes || dead * 2 < _hash.ArenaBytes) return false;
 
         _hash.Compact(null, appliedOffset);
+        _caseInsensitiveKeys.Clear();
 
         return true;
     }
@@ -192,11 +202,16 @@ internal sealed class NovaSecondaryIndex : IDisposable
 
     #region 读取
     /// <summary>按索引键取主键列表</summary>
-    /// <param name="key">索引键</param>
+    /// <param name="key">索引键值</param>
     /// <returns>主键列表，未命中返回 null</returns>
+    /// <remarks>
+    /// 哈希键按字节精确匹配。归一规则与写入侧一致时一次即命中；
+    /// 旧版本或旧基线写入的未大写字符串键会落空，此时再按键值大小写不敏感比较回查一次，保证结果与全表扫描一致。
+    /// </remarks>
     public List<Object>? TryGet(Object key)
     {
         var value = _hash.GetFirstValue(EncodeKey(key));
+        if (value == 0) value = FindCaseInsensitiveValue(key);
         if (value == 0) return null;
 
         var result = new List<Object>();
@@ -210,9 +225,66 @@ internal sealed class NovaSecondaryIndex : IDisposable
     }
 
     /// <summary>统计索引键下的条目数</summary>
-    /// <param name="key">索引键</param>
+    /// <param name="key">索引键值</param>
     /// <returns>条目数</returns>
-    public Int32 CountKey(Object key) => _hash.GetValueCount(EncodeKey(key));
+    public Int32 CountKey(Object key) => (Int32)_hash.GetValueCount(EncodeKey(key));
+
+    /// <summary>按键值大小写不敏感比较回查字符串键，弥补哈希字节精确匹配的缺口</summary>
+    /// <param name="key">查询键值</param>
+    /// <returns>命中的值链头偏移，未命中返回 0</returns>
+    private Int64 FindCaseInsensitiveValue(Object key)
+    {
+        // 只有字符串键需要回查
+        if (!ContainsString(key)) return 0;
+
+        foreach (var storedKey in GetCaseInsensitiveKeys(key))
+        {
+            var value = _hash.GetFirstValue(storedKey);
+            if (value != 0) return value;
+        }
+        return 0;
+    }
+
+    /// <summary>按键值（大小写不敏感）找出与之相等的全部存储键字节，带缓存</summary>
+    /// <param name="key">查询键值</param>
+    /// <returns>存储键字节列表</returns>
+    /// <remarks>
+    /// 冷路径：首次未命中时全量扫描哈希字典；命中后按查询键缓存，后续相同查询不再扫描。
+    /// 写入新增/删除键时清空缓存，保证不会命中已删除的存储键。
+    /// </remarks>
+    private List<Byte[]> GetCaseInsensitiveKeys(Object key)
+    {
+        var cacheKey = Convert.ToString(key, CultureInfo.InvariantCulture) ?? String.Empty;
+        if (_caseInsensitiveKeys.TryGetValue(cacheKey, out var cached)) return cached;
+
+        var matches = new List<Byte[]>();
+        foreach (var (storedKey, _) in _hash.Enumerate())
+        {
+            var decoded = _keyCodec.Decode(storedKey, 0, storedKey.Length);
+            if (decoded == null) continue;
+            if (_keyCodec.CompareDecoded(decoded, key) == 0) matches.Add(storedKey);
+        }
+
+        _caseInsensitiveKeys[cacheKey] = matches;
+
+        return matches;
+    }
+
+    /// <summary>判断索引键是否包含字符串分量（联合索引为数组，需逐元素检查）</summary>
+    /// <param name="key">索引键</param>
+    /// <returns>包含字符串时返回 true</returns>
+    private static Boolean ContainsString(Object key)
+    {
+        if (key is String) return true;
+        if (key is not Object?[] parts) return false;
+
+        foreach (var part in parts)
+        {
+            if (part is String) return true;
+        }
+
+        return false;
+    }
 
     /// <summary>确保内存有序表已构建（首次范围/排序查询时从哈希字典重建）</summary>
     /// <returns>有序表</returns>
@@ -325,10 +397,50 @@ internal sealed class NovaSecondaryIndex : IDisposable
     /// <summary>编码索引键</summary>
     private Byte[] EncodeKey(Object key)
     {
-        var buffer = new Byte[_keyCodec.GetEncodedLength(key)];
-        _keyCodec.Encode(key, buffer, 0);
+        if (key == null) throw new ArgumentNullException(nameof(key));
+
+        // 查询键按列声明类型归一（字符串统一大写），与写入侧 BuildIndexKey 保持一致；
+        // 否则小写参数编码出的键字节与大写落盘的键不同，哈希命中直接落空
+        var partCount = _keyTypes.Length;
+        Object normalized;
+        if (partCount == 1)
+        {
+            normalized = NormalizePart(key, 0);
+        }
+        else
+        {
+            var parts = new Object?[partCount];
+            for (var i = 0; i < partCount; i++)
+                parts[i] = NormalizePart(key is Object?[] values ? values[i] : key, i);
+
+            normalized = parts;
+        }
+
+        var buffer = new Byte[_keyCodec.GetEncodedLength(normalized)];
+        _keyCodec.Encode(normalized, buffer, 0);
 
         return buffer;
+    }
+
+    /// <summary>按键列类型归一单个键分量</summary>
+    /// <param name="value">原始值</param>
+    /// <param name="index">列序号</param>
+    /// <returns>归一后的值</returns>
+    private Object NormalizePart(Object? value, Int32 index)
+    {
+        if (value == null) return null!;
+
+        return _keyTypes[index] switch
+        {
+            DataType.Boolean => Convert.ToBoolean(value, CultureInfo.InvariantCulture),
+            DataType.Int32 => Convert.ToInt32(value, CultureInfo.InvariantCulture),
+            DataType.Int64 => Convert.ToInt64(value, CultureInfo.InvariantCulture),
+            DataType.Double => Convert.ToDouble(value, CultureInfo.InvariantCulture),
+            DataType.Decimal => Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+            DataType.String => (Convert.ToString(value, CultureInfo.InvariantCulture) ?? String.Empty).ToUpperInvariant(),
+            DataType.DateTime => Convert.ToDateTime(value, CultureInfo.InvariantCulture),
+            _ => value
+        };
     }
 
     /// <summary>编码主键</summary>

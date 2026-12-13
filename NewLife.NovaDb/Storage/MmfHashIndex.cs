@@ -79,7 +79,8 @@ internal sealed class MmfHashIndex : IDisposable
     #region 常量
     private const UInt32 Magic = 0x58494831;
 
-    // 版本 2 起元数据新增存活值计数，旧索引文件启动时按行日志重建一次
+    // 版本 2 起元数据新增存活值计数，旧索引文件启动时按行日志重建一次；
+    // 叠加索引键归一规则版本，保证查询侧归一语义变化时旧键字节不被误用
     private const Byte FileVersion = 2;
 
     /// <summary>元数据标志：存在存活值计数</summary>
@@ -724,8 +725,7 @@ internal sealed class MmfHashIndex : IDisposable
         var buffer = _region.ReadBytes(slotOffset, MetaSize);
         if (ReadUInt32(buffer, MetaMagic) != Magic) return false;
         if (buffer[MetaVersion] != FileVersion) return false;
-        if (buffer[MetaKeyParts] != _codec.PartCount) return false;
-        if (buffer[MetaKeyType] != (Byte)_codec.Types[0]) return false;
+        if (buffer[MetaKeyType] != (IndexKeyCodec.NormalizationVersion << 4 | (Byte)_codec.Types[0])) return false;
 
         var crc = ReadUInt32(buffer, MetaCrc);
         if (crc != Crc32.Compute(buffer, 0, MetaCrc)) return false;
@@ -761,7 +761,7 @@ internal sealed class MmfHashIndex : IDisposable
         buffer[MetaVersion] = FileVersion;
         buffer[MetaFlags] = (Byte)((_codec.HasSortPrefix ? 1 : 0) | MetaFlagLiveCount);
         buffer[MetaKeyParts] = (Byte)_codec.PartCount;
-        buffer[MetaKeyType] = (Byte)_codec.Types[0];
+        buffer[MetaKeyType] = (Byte)(IndexKeyCodec.NormalizationVersion << 4 | (Byte)_codec.Types[0]);
         WriteInt64(buffer, MetaSequence, _meta.Sequence);
         WriteInt64(buffer, MetaCapacity, _meta.Capacity);
         WriteInt64(buffer, MetaBucketOffset, _meta.BucketOffset);

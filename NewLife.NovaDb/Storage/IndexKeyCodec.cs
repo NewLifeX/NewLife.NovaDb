@@ -25,6 +25,9 @@ internal sealed class IndexKeyCodec
     /// <summary>是否支持可比较前缀</summary>
     public Boolean HasSortPrefix => _types.Length == 1 && IsPrefixType(_types[0]);
 
+    /// <summary>键归一规则版本。2 起字符串分量统一转大写，作为索引文件格式版本的一部分落盘</summary>
+    public const Byte NormalizationVersion = 2;
+
     /// <summary>实例化键编解码器</summary>
     /// <param name="codec">值编解码器</param>
     /// <param name="types">索引列的数据类型</param>
@@ -258,10 +261,11 @@ internal sealed class IndexKeyCodec
         throw new NovaException(ErrorCode.InvalidArgument, "Index key must be Object[] for composite index");
     }
 
-    /// <summary>把值归一到列声明类型</summary>
+    /// <summary>把值归一到列声明类型；字符串统一大写，使索引等值与 SQL 的大小写不敏感比较语义一致</summary>
     /// <param name="value">原始值</param>
     /// <param name="type">列类型</param>
     /// <returns>归一后的值</returns>
+    /// <remarks>写入侧（NovaTable.BuildIndexKey）已把字符串键转成大写，查询参数不在此转换就会大小写不匹配而漏查</remarks>
     private static Object Normalize(Object value, DataType type) => type switch
     {
         DataType.Boolean when value is not Boolean => Convert.ToBoolean(value, CultureInfo.InvariantCulture),
@@ -269,7 +273,8 @@ internal sealed class IndexKeyCodec
         DataType.Int64 when value is not Int64 => Convert.ToInt64(value, CultureInfo.InvariantCulture),
         DataType.Double when value is not Double => Convert.ToDouble(value, CultureInfo.InvariantCulture),
         DataType.Decimal when value is not Decimal => Convert.ToDecimal(value, CultureInfo.InvariantCulture),
-        DataType.String when value is not String => Convert.ToString(value, CultureInfo.InvariantCulture)!,
+        DataType.String when value is String str => str.ToUpperInvariant(),
+        DataType.String => Convert.ToString(value, CultureInfo.InvariantCulture)!.ToUpperInvariant(),
         DataType.DateTime when value is not DateTime => Convert.ToDateTime(value, CultureInfo.InvariantCulture),
         _ => value
     };
@@ -290,6 +295,7 @@ internal sealed class IndexKeyCodec
         if (right == null) return 1;
 
         if (left.GetType() == right.GetType() && left is IComparable sameType) return sameType.CompareTo(right);
+        if (left is String leftText && right is String rightText) return String.Compare(leftText, rightText, StringComparison.OrdinalIgnoreCase);
         if (left is IComparable comparable && right is IComparable) return comparable.CompareTo(right);
 
         return String.Compare(Convert.ToString(left, CultureInfo.InvariantCulture), Convert.ToString(right, CultureInfo.InvariantCulture), StringComparison.Ordinal);

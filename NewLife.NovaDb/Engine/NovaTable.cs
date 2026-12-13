@@ -70,6 +70,9 @@ public partial class NovaTable : IDisposable
     // 二级索引文件格式版本。2 起索引键中的字符串统一大写，与 SQL 大小写不敏感比较语义一致
     private const Byte SecondaryIndexFileVersion = 2;
 
+    // 索引键归一规则版本。2 起查询参数也按键编码归一（含字符串大写），旧版本写入的 .hidx/.idx 键字节不再可信
+    private const Byte SecondaryIndexKeyNormalizationVersion = 2;
+
     // 联合索引前缀扫描的分块大小：每次最多取这么多索引条目，避免一次性复制整个前缀区间
     private const Int32 SecondaryIndexPrefixScanChunkSize = 512;
 
@@ -1084,11 +1087,8 @@ public partial class NovaTable : IDisposable
             if (!_secondaryIndexes.TryGetValue(indexName, out var idx))
                 return null;
 
-            var values = new Object?[indexKeyValues.Length];
-            for (var i = 0; i < indexKeyValues.Length; i++)
-                values[i] = NormalizeIndexKeyPart(indexKeyValues[i]);
-
-            var indexKey = values.Length == 1 ? values[0]! : (Object)values;
+            var indexKey = NormalizeIndexKey(indexKeyValues);
+            if (indexKey == null) return [];
 
             return idx.TryGet(indexKey);
         }
@@ -1472,19 +1472,23 @@ public partial class NovaTable : IDisposable
         return true;
     }
 
-    /// <summary>规范化索引键的组成部分。联合索引键是数组，需逐元素规范化后再参与比较</summary>
-    private static Object? NormalizeIndexKeyPart(Object? value)
+    /// <summary>规范化整条索引键。单列索引为标量，联合索引为数组；数组逐元素规范化，元素含 NULL 时返回 null（NULL 不进索引）</summary>
+    /// <param name="indexKeyValues">按索引列顺序排列的键值</param>
+    /// <returns>规范化后的键；任一列为 NULL 时返回 null</returns>
+    private static Object? NormalizeIndexKey(Object?[] indexKeyValues)
     {
-        if (value is Object?[] parts)
-        {
-            var copy = new Object?[parts.Length];
-            for (var i = 0; i < parts.Length; i++)
-                copy[i] = NormalizeIndexValue(parts[i]);
+        if (indexKeyValues.Length == 1) return NormalizeIndexValue(indexKeyValues[0]);
 
-            return copy;
+        var copy = new Object?[indexKeyValues.Length];
+        for (var i = 0; i < copy.Length; i++)
+        {
+            var value = NormalizeIndexValue(indexKeyValues[i]);
+            if (value == null) return null;
+
+            copy[i] = value;
         }
 
-        return NormalizeIndexValue(value);
+        return copy;
     }
 
     #region 全文索引（P2）
@@ -1792,7 +1796,7 @@ public partial class NovaTable : IDisposable
                     if (!readOnly) ResetSecondaryIndexDelta(indexDef.IndexName);
 
                     _secondaryIndexes[indexDef.IndexName] = idx;
-                _secondaryIndexBaselineCounts[indexDef.IndexName] = (Int32)idx.LiveCount;
+                    _secondaryIndexBaselineCounts[indexDef.IndexName] = (Int32)idx.LiveCount;
                     continue;
                 }
 
@@ -1860,7 +1864,7 @@ public partial class NovaTable : IDisposable
 
             // 版本 1 的索引键未做字符串规范化，与新键不兼容，直接从行数据重建
             var header = FileHeader.Read(new ReadOnlySpan<Byte>(bytes, 0, FileHeader.HeaderSize));
-            if (header.Version != SecondaryIndexFileVersion) return false;
+            if (header.Version != (SecondaryIndexFileVersion | SecondaryIndexKeyNormalizationVersion << 4)) return false;
 
             var reader = new SpanReader(bytes, FileHeader.HeaderSize);
             var count = reader.ReadInt32();
@@ -1947,7 +1951,8 @@ public partial class NovaTable : IDisposable
             // 写入文件头
             var header = new FileHeader
             {
-                Version = SecondaryIndexFileVersion,
+                // 文件头版本由低 4 位格式版本与高 4 位键归一规则版本组成，保证不同归一语义的基线不会互相混用
+                Version = (Byte)(SecondaryIndexFileVersion | SecondaryIndexKeyNormalizationVersion << 4),
                 FileType = FileType.Index,
                 PageSize = (UInt32)_options.PageSize,
                 CreateTime = DateTime.Now

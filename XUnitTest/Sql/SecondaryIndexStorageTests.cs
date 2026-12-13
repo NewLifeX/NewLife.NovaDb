@@ -286,15 +286,19 @@ public class SecondaryIndexStorageTests : IDisposable
         Assert.Null(index.TryGet("missing"));
         Assert.False(index.IsOrderedLoaded);
 
+        // 编码时字符串统一大写，因此 “A” 只匹配键值大小写不敏感的 “a”，不会命中 “b” 等其它键
+        Assert.Equal(new Object[] { 1 }, index.TryGet("A")!.ToArray());
+        Assert.Equal(1, index.CountKey("A"));
+
         // 范围/排序才触发跳表构建
         var ordered = index.EnsureOrdered();
         Assert.True(index.IsOrderedLoaded);
-        Assert.Equal(new[] { "a", "b", "c" }, ordered.GetAll().Select(e => Convert.ToString(e.Key.Value)).ToArray());
+        Assert.Equal(new[] { "A", "B", "C" }, ordered.GetAll().Select(e => Convert.ToString(e.Key.Value)).ToArray());
 
-        // 之后的新增与删除同步维护有序表
+        // 之后的新增与删除同步维护有序表（仅编码归一，内存有序表保留键的原样大小写）
         index.Add("d", 4);
-        index.Remove("b", 2);
-        Assert.Equal(new[] { "a", "c", "d" }, ordered.GetAll().Select(e => Convert.ToString(e.Key.Value)).ToArray());
+        index.Remove("B", 2);
+        Assert.Equal(new[] { "A", "C", "d" }, ordered.GetAll().Select(e => Convert.ToString(e.Key.Value)).ToArray());
     }
 
     [Fact(DisplayName = "二级索引重开后哈希文件恢复全部条目")]

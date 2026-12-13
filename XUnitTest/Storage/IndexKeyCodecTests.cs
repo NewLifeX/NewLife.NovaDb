@@ -50,12 +50,12 @@ public class IndexKeyCodecTests
         Assert.Equal(0, codec.Compare(a, 0, a.Length, true, Prefix(codec, 42), b, 0, b.Length, true, Prefix(codec, 42L)));
     }
 
-    [Fact(DisplayName = "字符串键编码往返一致，含中文与空串")]
+    [Fact(DisplayName = "字符串键编码往返一致，字符串统一大写，含中文与空串")]
     public void StringRoundtrip()
     {
         var codec = Create(DataType.String);
 
-        Assert.Equal("Alice", Assert.IsType<String>(Roundtrip(codec, "Alice")));
+        Assert.Equal("ALICE", Assert.IsType<String>(Roundtrip(codec, "Alice")));
         Assert.Equal("张三", Assert.IsType<String>(Roundtrip(codec, "张三")));
         Assert.Equal("", Assert.IsType<String>(Roundtrip(codec, "")));
     }
