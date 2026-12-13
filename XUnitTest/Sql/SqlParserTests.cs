@@ -115,6 +115,30 @@ public class SqlParserTests
         Assert.Single(insert.ValuesList);
     }
 
+    [Fact(DisplayName = "测试 INSERT OR REPLACE 解析为 REPLACE 语句")]
+    public void TestParseInsertOrReplace()
+    {
+        var parser = new SqlParser("INSERT OR REPLACE INTO users (id, name) VALUES (1, 'Alice')");
+        var stmt = parser.Parse();
+
+        Assert.IsType<ReplaceStatement>(stmt);
+        var replace = (ReplaceStatement)stmt;
+        Assert.Equal("users", replace.TableName);
+        Assert.NotNull(replace.Columns);
+        Assert.Equal(2, replace.Columns!.Count);
+        Assert.Single(replace.ValuesList);
+    }
+
+    [Fact(DisplayName = "测试 INSERT OR IGNORE 解析为忽略冲突的 INSERT")]
+    public void TestParseInsertOrIgnore()
+    {
+        var parser = new SqlParser("INSERT OR IGNORE INTO users (id, name) VALUES (1, 'Alice')");
+        var stmt = parser.Parse();
+
+        Assert.IsType<InsertStatement>(stmt);
+        Assert.True(((InsertStatement)stmt).Ignore);
+    }
+
     [Fact(DisplayName = "测试 UPDATE 解析")]
     public void TestParseUpdate()
     {

@@ -949,9 +949,15 @@ public class SqlParser
         var token = Advance();
         if (!String.Equals(token.Value, "REPLACE", StringComparison.OrdinalIgnoreCase))
             throw SyntaxError($"Expected 'REPLACE' but got '{token.Value}' at position {token.Position}");
-        Expect(SqlTokenType.Into);
 
-        var tableName = ParseTableName();
+        return ParseReplaceBody(requireInto: true);
+    }
+
+    private ReplaceStatement ParseReplaceBody(String? tableName = null, Boolean requireInto = false)
+    {
+        if (requireInto) Expect(SqlTokenType.Into);
+
+        var name = tableName ?? ParseTableName();
 
         // 可选的列名列表
         List<String>? columns = null;
@@ -991,7 +997,7 @@ public class SqlParser
 
         return new ReplaceStatement
         {
-            TableName = tableName,
+            TableName = name,
             Columns = columns,
             ValuesList = valuesList
         };
@@ -1000,13 +1006,28 @@ public class SqlParser
     private SqlStatement ParseInsert()
     {
         Expect(SqlTokenType.Insert);
-        // 可选的 IGNORE 关键字（Insert Ignore Into ...）
+
+        // MySQL 冲突策略：INSERT IGNORE / INSERT OR REPLACE / INSERT OR IGNORE
         var ignore = false;
         if (Peek().Type == SqlTokenType.Ignore)
         {
             Advance();
             ignore = true;
         }
+        else if (Peek().Type == SqlTokenType.Or)
+        {
+            Advance();
+            if (Peek().Type == SqlTokenType.Identifier && String.Equals(Peek().Value, "REPLACE", StringComparison.OrdinalIgnoreCase))
+            {
+                Advance();
+                return ParseReplaceBody(requireInto: true);
+            }
+            if (!TryConsume(SqlTokenType.Ignore))
+                throw new NovaException(ErrorCode.SyntaxError, "Expected IGNORE or REPLACE after OR, got '{0}' at position {1}", Peek().Value, Peek().Position);
+
+            ignore = true;
+        }
+
         Expect(SqlTokenType.Into);
 
         var tableName = ParseTableName();

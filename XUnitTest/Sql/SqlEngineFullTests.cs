@@ -127,6 +127,21 @@ public class SqlEngineFullTests : IDisposable
         Assert.Equal(30, q2.Rows[0][1]);
     }
 
+    [Fact(DisplayName = "INSERT OR REPLACE 冲突时替换旧行")]
+    public void InsertOrReplaceOverwritesConflict()
+    {
+        CreateUsersTable();
+        _engine.Execute("INSERT INTO users VALUES (1, 'Alice', 25)");
+
+        var result = _engine.Execute("INSERT OR REPLACE INTO users (id, name, age) VALUES (1, 'AliceNew', 30)");
+        Assert.Equal(2, result.AffectedRows);
+
+        var query = _engine.Execute("SELECT name, age FROM users WHERE id = 1");
+        Assert.Single(query.Rows);
+        Assert.Equal("AliceNew", query.Rows[0][0]);
+        Assert.Equal(30, query.Rows[0][1]);
+    }
+
     [Fact(DisplayName = "UPSERT 更新子句引用已有行值")]
     public void UpsertUpdateReferencesExistingValues()
     {
