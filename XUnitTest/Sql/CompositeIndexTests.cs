@@ -333,7 +333,23 @@ public class CompositeIndexTests : IDisposable
         Assert.Equal(new[] { "2", "3", "5", "8" }, Rows(_engine.Execute("SELECT id FROM events WHERE a = 3 OR b = 2 ORDER BY id")).Select(e => e[0]).ToArray());
     }
 
-    [Fact(DisplayName = "索引覆盖 COUNT 不回表且与全表扫描一致")]
+    [Fact(DisplayName = "DELETE 谓词命中二级索引时走索引而非全表扫描")]
+    public void DeletePredicateUsesSecondaryIndex()
+    {
+        _engine.Execute("CREATE TABLE fee (id INT PRIMARY KEY, code VARCHAR(20), stat_date INT)");
+        _engine.Execute("CREATE INDEX ix_code_date ON fee (code, stat_date)");
+        for (var i = 1; i <= 20; i++) _engine.Execute($"INSERT INTO fee (id, code, stat_date) VALUES ({i}, '{(i % 2 == 0 ? "a" : "b")}', {i})");
+
+        var explain = Convert.ToString(_engine.Execute("EXPLAIN DELETE FROM fee WHERE code = 'a' AND stat_date = 2").Rows[0][1]);
+        Assert.Equal("INDEX LOOKUP", explain);
+
+        var deleted = _engine.Execute("DELETE FROM fee WHERE code = 'a' AND stat_date = 2");
+        Assert.Equal(1, deleted.AffectedRows);
+        Assert.Equal(0, Convert.ToInt32(_engine.Execute("SELECT COUNT(*) FROM fee WHERE code = 'a' AND stat_date = 2").GetScalar()));
+        Assert.Equal(19, Convert.ToInt32(_engine.Execute("SELECT COUNT(*) FROM fee").GetScalar()));
+    }
+
+    [Fact(DisplayName = "前缀等值 COUNT 不回表且与全表扫描一致")]
     public void IndexOnlyCount_MatchesFullScan()
     {
         CreateOrders();

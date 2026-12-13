@@ -210,11 +210,11 @@ public partial class SqlEngine
             {
                 _tables.TryGetValue(delete.TableName, out var table);
 
-                var access = BuildTableAccessPlan(table, delete.TableName, null, schema, delete.Where, parameters, allowSecondaryIndex: false);
+                var access = BuildTableAccessPlan(table, delete.TableName, null, schema, delete.Where, parameters);
                 if (access.EstimatedRows.HasValue)
                     estimatedRows = access.EstimatedRows.Value.ToString();
 
-                if (access.Kind is TableAccessKind.PrimaryKeyLookup or TableAccessKind.PrimaryKeyRange)
+                if (access.Kind is TableAccessKind.PrimaryKeyLookup or TableAccessKind.PrimaryKeyRange or TableAccessKind.IndexLookup)
                 {
                     scanType = access.PlanType;
                     key = access.KeyText;

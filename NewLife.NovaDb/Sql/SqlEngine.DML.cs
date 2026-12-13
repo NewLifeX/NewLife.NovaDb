@@ -289,11 +289,15 @@ partial class SqlEngine
         using var localTx = tx == null ? _txManager.BeginTransaction() : null;
         var effectiveTx = tx ?? localTx!;
 
-        // 只复用主键访问路径：主键索引按版本维护，候选集与全表扫描完全一致
-        var plan = BuildTableAccessPlan(table, stmt.TableName, null, schema, stmt.Where, parameters, allowSecondaryIndex: false);
-        var allRows = plan.Kind is TableAccessKind.PrimaryKeyLookup or TableAccessKind.PrimaryKeyRange
-            ? FetchPlanRows(plan, table, effectiveTx, 0, cancellationToken)
-            : table.GetAll(effectiveTx, cancellationToken);
+        // 复用主键与二级索引路径：主键索引按版本维护、二级索引同时保留事务内的未提交键值，
+        // 两者产出的候选集与全表扫描一致，谓词能走索引时不必全表软删扫描
+        var plan = BuildTableAccessPlan(table, stmt.TableName, null, schema, stmt.Where, parameters);
+        var allRows = plan.Kind switch
+        {
+            TableAccessKind.PrimaryKeyLookup or TableAccessKind.PrimaryKeyRange => FetchPlanRows(plan, table, effectiveTx, 0, cancellationToken),
+            TableAccessKind.IndexLookup => FetchPlanRows(plan, table, effectiveTx, 0, cancellationToken),
+            _ => table.GetAll(effectiveTx, cancellationToken),
+        };
         var affectedRows = 0;
 
         for (var i = 0; i < allRows.Count; i++)

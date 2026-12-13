@@ -1129,6 +1129,9 @@ public partial class NovaTable : IDisposable
                 if (prefix[i] == null) return [];
             }
 
+            // 无下一列范围时前缀已是完整键：直接按哈希字典取主键，无需构建有序表
+            if (!hasLower && !hasUpper && prefix.Length == indexDef.Columns.Count) return idx.TryGet(prefix) ?? [];
+
             var lowerKey = hasLower ? NormalizeIndexValue(lower) : null;
             var upperKey = hasUpper ? NormalizeIndexValue(upper) : null;
 
@@ -1233,6 +1236,9 @@ public partial class NovaTable : IDisposable
                 prefix[i] = NormalizeIndexValue(prefixValues[i]);
                 if (prefix[i] == null) return 0;
             }
+
+            // 无下一列范围时前缀已是完整键：直接按哈希字典计数，无需构建有序表（前缀等值 COUNT 的主要形态）
+            if (!hasLower && !hasUpper && prefix.Length == indexDef.Columns.Count) return idx.CountKey(prefix);
 
             var lowerKey = hasLower ? NormalizeIndexValue(lower) : null;
             var upperKey = hasUpper ? NormalizeIndexValue(upper) : null;
