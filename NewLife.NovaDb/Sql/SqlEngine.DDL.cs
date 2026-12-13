@@ -142,6 +142,7 @@ partial class SqlEngine
                 catch
                 {
                     tx.Rollback();
+                    table.DropSecondaryIndex(stmt.IndexName);
                     schema.RemoveIndex(stmt.IndexName);
                     throw;
                 }
@@ -210,6 +211,8 @@ partial class SqlEngine
             if (!_schemas.TryGetValue(stmt.TableName, out var schema))
                 throw new NovaException(ErrorCode.TableNotFound, "Table '{0}' not found", stmt.TableName);
 
+            var oldColumnCount = 0;
+            var droppedOrdinal = -1;
             switch (stmt.Action)
             {
                 case AlterTableAction.AddColumn:
@@ -245,10 +248,13 @@ partial class SqlEngine
                     }
 
                 case AlterTableAction.DropColumn:
+                    oldColumnCount = schema.Columns.Count;
+                    droppedOrdinal = schema.GetColumnIndex(stmt.ColumnName!);
                     schema.RemoveColumn(stmt.ColumnName!);
                     break;
 
                 case AlterTableAction.RenameTable:
+                    oldColumnCount = schema.Columns.Count;
                     RenameTableCore(stmt.TableName, stmt.NewTableName!);
                     break;
 
@@ -270,6 +276,21 @@ partial class SqlEngine
             // 主键列类型变化时索引键编码随之改变，按新类型重建主键索引
             if (_tables.TryGetValue(stmt.TableName, out var changedTable))
             {
+                // 行载荷按列序号存放：加列要补齐旧行，删列要剔除旧行中对应序号的值
+                // rename 场景表对象已由 RenameTableCore 重建为当前列数，无需再按新列数处理
+                if (stmt.Action != AlterTableAction.RenameTable)
+                {
+                    switch (stmt.Action)
+                    {
+                        case AlterTableAction.AddColumn:
+                            changedTable.BackfillNewColumn(oldColumnCount);
+                            break;
+                        case AlterTableAction.DropColumn:
+                            changedTable.CompactDroppedColumn(oldColumnCount, droppedOrdinal);
+                            break;
+                    }
+                }
+
                 changedTable.ReopenPrimaryIndexForSchemaChange();
                 changedTable.ReopenSecondaryIndexesForSchemaChange();
             }

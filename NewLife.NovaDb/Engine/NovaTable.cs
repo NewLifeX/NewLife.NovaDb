@@ -922,7 +922,7 @@ public partial class NovaTable : IDisposable
             foreach (var indexDef in _schema.Indexes)
             {
                 if (!_secondaryIndexes.TryGetValue(indexDef.IndexName, out var idx)) continue;
-                if (idx.MatchesTypes(GetSecondaryIndexKeyTypes(indexDef), pkCol.DataType)) continue;
+                if (IsIndexDefinitionCurrent(idx, indexDef)) continue;
 
                 stale.Add(indexDef);
             }
@@ -1001,6 +1001,7 @@ public partial class NovaTable : IDisposable
                 GetSecondaryIndexKeyTypes(indexDef),
                 _schema.GetPrimaryKeyColumn()!.DataType);
             _secondaryIndexes[indexDef.IndexName] = idx;
+            _columnOrdinalCache.Remove(indexDef.IndexName);
 
             var colOrdinals = GetColumnOrdinals(indexDef);
 
@@ -1036,6 +1037,8 @@ public partial class NovaTable : IDisposable
         {
             if (_secondaryIndexes.TryGetValue(indexName, out var index))
             {
+                // 清空内存有序表后再释放：同名重建会复用该对象，残留旧键会让范围/前缀扫描读到已失效的索引项
+                index.Clear();
                 index.Dispose();
                 _secondaryIndexes.Remove(indexName);
             }
@@ -1159,14 +1162,12 @@ public partial class NovaTable : IDisposable
                             var cmp = ComparableObject.CompareValues(next, lowerKey);
                             if (cmp < 0 || (cmp == 0 && !includeLower)) continue;
                         }
+
+                        // 不能因越过上界就整体结束：联合索引按键元组排序，后面前缀相同、下一列更小的键仍可能出现
                         if (hasUpper)
                         {
                             var cmp = ComparableObject.CompareValues(next, upperKey);
-                            if (cmp > 0 || (cmp == 0 && !includeUpper))
-                            {
-                                stop = true;
-                                break;
-                            }
+                            if (cmp > 0 || (cmp == 0 && !includeUpper)) continue;
                         }
                     }
 
@@ -1268,11 +1269,7 @@ public partial class NovaTable : IDisposable
                         if (hasUpper)
                         {
                             var cmp = ComparableObject.CompareValues(next, upperKey);
-                            if (cmp > 0 || (cmp == 0 && !includeUpper))
-                            {
-                                stop = true;
-                                break;
-                            }
+                            if (cmp > 0 || (cmp == 0 && !includeUpper)) continue;
                         }
                     }
 
@@ -1612,6 +1609,101 @@ public partial class NovaTable : IDisposable
 
     #endregion
 
+    /// <summary>新增列后为所有旧行补齐该列的空值（旧行载荷列数少于表列数，读取端会截断）</summary>
+    /// <param name="oldColumnCount">新增前的列数，即新增列的序号</param>
+    /// <remarks>按旧列数解析旧行再补齐到新列数重写；已有值原样重编码，不改动业务数据</remarks>
+    internal void BackfillNewColumn(Int32 oldColumnCount)
+    {
+        lock (_lock)
+        {
+            var count = _schema.Columns.Count;
+            if (oldColumnCount < 0 || oldColumnCount >= count) return;
+            if (_rowStore == null || _primaryIndex.KeyCount == 0) return;
+
+            using var tx = _txManager.BeginTransaction();
+            var updates = new List<(Object Pk, Object?[] Row)>();
+            _primaryIndex.Scan(null, true, null, true, false, 0, (pk, ver) =>
+            {
+                var row = DeserializePayload(ver, count);
+                if (row.Length >= count) return true;
+
+                var newRow = new Object?[count];
+                Array.Copy(row, newRow, row.Length);
+
+                updates.Add((pk, newRow));
+
+                return true;
+            });
+
+            foreach (var (pk, row) in updates)
+                Update(tx, pk, row);
+
+            if (updates.Count > 0) tx.Commit();
+        }
+    }
+
+    /// <summary>删除列后剔除所有旧行中该序号的值，使行载荷与新的列序号对齐</summary>
+    /// <param name="oldColumnCount">删除前的列数</param>
+    /// <param name="droppedOrdinal">被删除列的序号</param>
+    /// <remarks>该列已从 schema 移除，这里按删除前的布局解析旧行，再剔除对应序号后重写</remarks>
+    internal void CompactDroppedColumn(Int32 oldColumnCount, Int32 droppedOrdinal)
+    {
+        lock (_lock)
+        {
+            var count = _schema.Columns.Count;
+            if (_rowStore == null || _primaryIndex.KeyCount == 0) return;
+            if (droppedOrdinal < 0 || droppedOrdinal >= oldColumnCount) return;
+
+            using var tx = _txManager.BeginTransaction();
+            var updates = new List<(Object Pk, Object?[] Row)>();
+            _primaryIndex.Scan(null, true, null, true, false, 0, (pk, ver) =>
+            {
+                var row = DeserializePayload(ver, oldColumnCount);
+                if (row.Length <= count) return true;
+
+                var newRow = new Object?[count];
+                var j = 0;
+                for (var i = 0; i < row.Length; i++)
+                {
+                    if (i == droppedOrdinal) continue;
+                    if (j < count) newRow[j++] = row[i];
+                }
+
+                updates.Add((pk, newRow));
+
+                return true;
+            });
+
+            foreach (var (pk, row) in updates)
+                Update(tx, pk, row);
+
+            if (updates.Count > 0) tx.Commit();
+        }
+    }
+
+    /// <summary>按指定承载列数解析行版本载荷</summary>
+    /// <param name="version">行版本</param>
+    /// <param name="columnCount">解析时使用的表列数</param>
+    /// <returns>行数据</returns>
+    private Object?[] DeserializePayload(RowVersion version, Int32 columnCount)
+    {
+        if (version.Payload != null) return DeserializeRow(version.Payload, 0, version.Payload.Length, null, columnCount);
+
+        if (version.DataOffset <= 0 || version.DataLength <= 0 || _rowStore == null)
+            throw new NovaException(ErrorCode.FileCorrupted, "Row payload of key '{0}' is missing", version.Key);
+
+        var buffer = ArrayPool<Byte>.Shared.Rent(version.DataLength);
+        try
+        {
+            _rowStore.Read(version.DataOffset, buffer, version.DataLength);
+            return DeserializeRow(buffer, 0, version.DataLength, null, columnCount);
+        }
+        finally
+        {
+            ArrayPool<Byte>.Shared.Return(buffer);
+        }
+    }
+
     /// <summary>获取索引定义的列序号数组</summary>
     /// <param name="indexDef">索引定义</param>
     /// <returns>列序号数组</returns>
@@ -1649,6 +1741,33 @@ public partial class NovaTable : IDisposable
         for (var i = 0; i < colOrdinals.Length; i++) types[i] = _schema.Columns[colOrdinals[i]].DataType;
 
         return types;
+    }
+
+    /// <summary>判断已打开的二级索引是否与当前索引定义（键列顺序/唯一性/类型）一致</summary>
+    /// <param name="idx">已打开的二级索引</param>
+    /// <param name="indexDef">当前索引定义</param>
+    /// <returns>一致返回 true；不一致时旧键与旧偏移不可信，需要删除文件重建</returns>
+    /// <remarks>
+    /// 迁移场景常见「DROP INDEX 后同名列重建」或「ALTER TABLE 改索引列类型」，
+    /// 只按索引名或只比类型都不足以发现列组合变化，必须同时比对定义。
+    /// </remarks>
+    private Boolean IsIndexDefinitionCurrent(NovaSecondaryIndex idx, IndexDefinition indexDef)
+    {
+        var pkCol = _schema.GetPrimaryKeyColumn();
+        if (pkCol == null) return false;
+
+        return idx.MatchesDefinition(indexDef) && idx.MatchesTypes(GetSecondaryIndexKeyTypes(indexDef), pkCol.DataType);
+    }
+
+    /// <summary>判断已打开的二级索引的索引键是否与当前表架构下的键编码一致</summary>
+    /// <param name="idx">已登记的二级索引</param>
+    /// <param name="indexDef">当前索引定义</param>
+    /// <returns>列组合与类型都一致时返回 true</returns>
+    /// <remarks>同名索引可能因先删后建而被替换成新对象，旧对象保留的 Definition 不能代表当前键结构，故只比对当前 schema 的键类型</remarks>
+    private Boolean IsCurrentIndexShape(NovaSecondaryIndex idx, IndexDefinition indexDef)
+    {
+        var pkCol = _schema.GetPrimaryKeyColumn();
+        return pkCol != null && idx.MatchesTypes(GetSecondaryIndexKeyTypes(indexDef), pkCol.DataType);
     }
 
     /// <summary>构建索引键</summary>
@@ -1783,27 +1902,44 @@ public partial class NovaTable : IDisposable
 
         foreach (var indexDef in _schema.Indexes)
         {
+            // 同名索引先删后建（迁移改索引列组合）：定义已变，旧 .hidx 的已应用偏移语义不再成立，必须删文件重建
+            // 且必须按当前列类型强制重建：旧基线/增量的键字节与内容都不可信，按名加载会把旧条目混入新索引
+            var rebuild = false;
+            if (_secondaryIndexes.TryGetValue(indexDef.IndexName, out var existing) && !IsCurrentIndexShape(existing, indexDef))
+            {
+                DropSecondaryIndex(indexDef.IndexName);
+                rebuild = true;
+            }
+
             var path = _fileManager.GetSecondaryHashIndexFilePath(indexDef.IndexName);
             var keyTypes = GetSecondaryIndexKeyTypes(indexDef);
 
             NovaSecondaryIndex idx;
             try
             {
-                idx = NovaSecondaryIndex.Open(path, indexDef, _codec, keyTypes, pkType, readOnly);
-                if (idx.AppliedOffset == _rowLogLength)
+                if (!rebuild)
                 {
-                    // 哈希字典已包含增量里的全部条目，增量文件不再需要（损坏的残留也一并清掉）
-                    if (!readOnly) ResetSecondaryIndexDelta(indexDef.IndexName);
+                    idx = NovaSecondaryIndex.Open(path, indexDef, _codec, keyTypes, pkType, readOnly);
+                    if (idx.AppliedOffset == _rowLogLength)
+                    {
+                        // 哈希字典已包含增量里的全部条目，增量文件不再需要（损坏的残留也一并清掉）
+                        if (!readOnly) ResetSecondaryIndexDelta(indexDef.IndexName);
 
-                    _secondaryIndexes[indexDef.IndexName] = idx;
-                    _secondaryIndexBaselineCounts[indexDef.IndexName] = (Int32)idx.LiveCount;
-                    continue;
+                        _secondaryIndexes[indexDef.IndexName] = idx;
+                        _secondaryIndexBaselineCounts[indexDef.IndexName] = (Int32)idx.LiveCount;
+                        continue;
+                    }
+
+                    idx.Dispose();
+
+                    // 只读模式没有权限重建索引文件，此时不注册该索引，查询自动退回全表扫描
+                    if (readOnly) continue;
                 }
-
-                idx.Dispose();
-
-                // 只读模式没有权限重建索引文件，此时不注册该索引，查询自动退回全表扫描
-                if (readOnly) continue;
+                else
+                {
+                    // 只读模式不改动文件：保留已打开实例，避免索引从查询路径消失
+                    if (readOnly) continue;
+                }
             }
             catch (Exception ex) when (ex is NovaException or IOException or InvalidOperationException)
             {
@@ -1813,11 +1949,15 @@ public partial class NovaTable : IDisposable
 
             idx = NovaSecondaryIndex.Recreate(path, indexDef, _codec, keyTypes, pkType);
 
-            // 联合索引旧文件格式不支持基线，直接从主键索引重建
-            // .idx 基线只在增量已清空时直接加载；增量非空时本应回放，而回放要逐条值链去重，
-            // 低基数列上是 O(N²)（百万行分钟级），改为直接从主键索引重建（O(N)，秒级）
-            var loaded = indexDef.Columns.Count == 1 && TryLoadSecondaryIndexFile(indexDef, idx) && !HasSecondaryIndexDelta(indexDef);
-            if (!loaded)
+            if (!rebuild && indexDef.Columns.Count == 1)
+            {
+                if (!TryLoadSecondaryIndexFile(indexDef, idx) || HasSecondaryIndexDelta(indexDef))
+                {
+                    ResetSecondaryIndexDelta(indexDef.IndexName);
+                    RebuildSecondaryIndex(indexDef, idx);
+                }
+            }
+            else
             {
                 ResetSecondaryIndexDelta(indexDef.IndexName);
                 RebuildSecondaryIndex(indexDef, idx);
@@ -2102,6 +2242,16 @@ public partial class NovaTable : IDisposable
     /// <param name="neededColumns">需要反序列化的列掩码，null 表示全部列；未选中的列直接跳过解码并返回 null</param>
     /// <returns>行数据</returns>
     private Object?[] DeserializeRow(Byte[] payload, Int32 offset, Int32 payloadLength, Boolean[]? neededColumns)
+        => DeserializeRow(payload, offset, payloadLength, neededColumns, _schema.Columns.Count);
+
+    /// <summary>反序列化行数据（缓冲区可能大于载荷，可指定承载列数解析旧布局）</summary>
+    /// <param name="payload">载荷所在的缓冲区</param>
+    /// <param name="offset">载荷起始位置</param>
+    /// <param name="payloadLength">载荷有效字节数</param>
+    /// <param name="neededColumns">需要反序列化的列掩码，null 表示全部列；未选中的列直接跳过解码并返回 null</param>
+    /// <param name="columnCount">承载数据的表列数，可小于载荷列数（刚删列时的旧行）</param>
+    /// <returns>行数据</returns>
+    private Object?[] DeserializeRow(Byte[] payload, Int32 offset, Int32 payloadLength, Boolean[]? neededColumns, Int32 columnCount)
     {
         var pos = offset;
         var end = offset + payloadLength;
@@ -2121,11 +2271,17 @@ public partial class NovaTable : IDisposable
                 continue;
             }
 
-            var colDef = _schema.Columns[i];
+            // 列被 ALTER TABLE 删掉后旧行载荷仍按原序号存放，越界部分按"该列无值"处理
+            if (i >= columnCount || i >= _schema.Columns.Count)
+            {
+                pos += length;
+                continue;
+            }
+
             if (length == 1 && payload[pos] == 0x00)
                 row[i] = null;
             else
-                row[i] = _codec.Decode(payload, pos, colDef.DataType);
+                row[i] = _codec.Decode(payload, pos, _schema.Columns[i].DataType);
             pos += length;
         }
 

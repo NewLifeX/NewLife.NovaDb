@@ -481,6 +481,34 @@ public class DdlExtendedTests : IDisposable
         Assert.Null(idxRow);
     }
 
+    [Fact(DisplayName = "DROP INDEX 后同名重建按新列定义生效")]
+    public void DropThenRecreateSameNameUsesNewColumns()
+    {
+        using var engine = new SqlEngine(_testDir, new DbOptions { Path = _testDir, WalMode = WalMode.None });
+
+        engine.Execute("CREATE TABLE fee (id INT PRIMARY KEY, code VARCHAR(20), stat_date INT)");
+        engine.Execute("CREATE INDEX ix_fee ON fee (code, stat_date)");
+        engine.Execute("INSERT INTO fee (id, code, stat_date) VALUES (1, 'a', 20261201)");
+
+        engine.Execute("ALTER TABLE fee ADD COLUMN stat_key BIGINT");
+        engine.Execute("DROP INDEX ix_fee ON fee");
+        engine.Execute("CREATE INDEX ix_fee ON fee (code, stat_key)");
+
+        // 新索引必须按新列组合建立；stat_key 是 BIGINT，旧 String 键（stat_date）已不可用
+        var explain = Convert.ToString(engine.Execute("EXPLAIN SELECT id FROM fee WHERE code = 'a' AND stat_key = 1").Rows[0][3]);
+        Assert.Equal("ix_fee(code,stat_key)", explain);
+
+        // 旧行只有 stat_date，stat_key 为空；新行写入后可被新索引等值命中
+        engine.Execute("INSERT INTO fee (id, code, stat_date, stat_key) VALUES (2, 'a', 20261202, 12345)");
+
+        var lookup = engine.Execute("SELECT id FROM fee WHERE code = 'a' AND stat_key = 12345");
+        Assert.Single(lookup.Rows);
+        Assert.Equal(2, Convert.ToInt32(lookup.Rows[0][0]));
+
+        var count = engine.Execute("SELECT COUNT(*) FROM fee WHERE code = 'a' AND stat_key = 12345");
+        Assert.Equal(1, Convert.ToInt32(count.GetScalar()));
+    }
+
     [Fact(DisplayName = "二级索引随 INSERT/DELETE 自动维护")]
     public void TestSecondaryIndexMaintenanceOnInsertDelete()
     {

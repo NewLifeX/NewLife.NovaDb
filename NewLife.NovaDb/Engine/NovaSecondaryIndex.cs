@@ -59,6 +59,23 @@ internal sealed class NovaSecondaryIndex : IDisposable
         return true;
     }
 
+    /// <summary>判断索引定义（键列顺序、是否唯一）与当前是否一致</summary>
+    /// <param name="definition">当前索引定义</param>
+    /// <returns>列与唯一性完全一致时返回 true；同名但定义已变时说明旧键不可用，需要重建</returns>
+    public Boolean MatchesDefinition(IndexDefinition definition)
+    {
+        if (definition == null) return false;
+        if (IsUnique != definition.IsUnique) return false;
+        if (Definition.Columns.Count != definition.Columns.Count) return false;
+
+        for (var i = 0; i < definition.Columns.Count; i++)
+        {
+            if (!String.Equals(Definition.Columns[i], definition.Columns[i], StringComparison.OrdinalIgnoreCase)) return false;
+        }
+
+        return true;
+    }
+
     /// <summary>内存有序表是否已经构建</summary>
     public Boolean IsOrderedLoaded => _ordered != null;
 

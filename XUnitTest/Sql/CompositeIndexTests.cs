@@ -422,6 +422,20 @@ public class CompositeIndexTests : IDisposable
         Assert.Equal(1, table.CountVisibleRows(afterDelete, keys));
     }
 
+    [Fact(DisplayName = "联合索引前缀 + 下一列上界不因越过边界漏行")]
+    public void CompositeIndex_UpperBoundDoesNotTruncate()
+    {
+        _engine.Execute("CREATE TABLE t (id INT PRIMARY KEY, code VARCHAR(20), d INT)");
+        _engine.Execute("CREATE INDEX ix ON t (code, d)");
+        for (var i = 1; i <= 5; i++) _engine.Execute($"INSERT INTO t (id, code, d) VALUES ({i}, 'a', {i * 10})");
+
+        Assert.Equal(3, Convert.ToInt32(_engine.Execute("SELECT COUNT(*) FROM t WHERE code = 'a' AND d <= 30").GetScalar()));
+        Assert.Equal(new[] { "1", "2", "3" }, Rows(_engine.Execute("SELECT id FROM t WHERE code = 'a' AND d <= 30 ORDER BY id")).Select(e => e[0]).ToArray());
+
+        _engine.Execute("DROP INDEX ix ON t");
+        Assert.Equal(3, Convert.ToInt32(_engine.Execute("SELECT COUNT(*) FROM t WHERE code = 'a' AND d <= 30").GetScalar()));
+    }
+
     [Fact(DisplayName = "字符串索引键大小写不敏感：小写写入后大小写等值查询与索引计数一致")]
     public void StringIndexKey_IsCaseInsensitive()
     {
