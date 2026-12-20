@@ -41,6 +41,22 @@ public class MmfRegionTests : IDisposable
         Assert.Equal(new Byte[] { 1, 2, 3, 4 }, reopened.ReadBytes(16, 4));
     }
 
+    [Fact(DisplayName = "映射整数固定按小端字节序读写")]
+    public void IntegersUseLittleEndianStorage()
+    {
+        using var region = new MmfRegion(_testFile);
+        region.Open();
+        region.WriteInt64(0, 0x0102030405060708L);
+        region.WriteInt32(8, 0x01020304);
+        region.WriteInt32(12, unchecked((Int32)0xFEDCBA98));
+
+        Assert.Equal(new Byte[] { 8, 7, 6, 5, 4, 3, 2, 1, 4, 3, 2, 1, 0x98, 0xBA, 0xDC, 0xFE }, region.ReadBytes(0, 16));
+        Assert.Equal(0x0102030405060708L, region.ReadInt64(0));
+        Assert.Equal(0x01020304, region.ReadInt32(8));
+        Assert.Equal(0x01020304U, region.ReadUInt32(8));
+        Assert.Equal(unchecked((Int32)0xFEDCBA98), region.ReadInt32(12));
+    }
+
     [Fact(DisplayName = "跨越初始容量写入会自动扩容并保持数据")]
     public void GrowBeyondInitialCapacity()
     {

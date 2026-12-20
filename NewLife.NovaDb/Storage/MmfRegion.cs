@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.MemoryMappedFiles;
 using NewLife.NovaDb.Core;
 
@@ -167,7 +168,8 @@ internal sealed class MmfRegion : IDisposable
     public Int64 ReadInt64(Int64 offset)
     {
         EnsureReadRange(offset, sizeof(Int64));
-        return _view!.ReadInt64(offset);
+        var value = _view!.ReadInt64(offset);
+        return BitConverter.IsLittleEndian ? value : BinaryPrimitives.ReverseEndianness(value);
     }
 
     /// <summary>写入 Int64（小端）</summary>
@@ -176,7 +178,7 @@ internal sealed class MmfRegion : IDisposable
     public void WriteInt64(Int64 offset, Int64 value)
     {
         EnsureWriteRange(offset, sizeof(Int64));
-        _view!.Write(offset, value);
+        _view!.Write(offset, BitConverter.IsLittleEndian ? value : BinaryPrimitives.ReverseEndianness(value));
     }
 
     /// <summary>读取 UInt32（小端）</summary>
@@ -185,7 +187,8 @@ internal sealed class MmfRegion : IDisposable
     public UInt32 ReadUInt32(Int64 offset)
     {
         EnsureReadRange(offset, sizeof(UInt32));
-        return _view!.ReadUInt32(offset);
+        var value = _view!.ReadUInt32(offset);
+        return BitConverter.IsLittleEndian ? value : BinaryPrimitives.ReverseEndianness(value);
     }
 
     /// <summary>读取 Int32（小端）</summary>
@@ -194,7 +197,8 @@ internal sealed class MmfRegion : IDisposable
     public Int32 ReadInt32(Int64 offset)
     {
         EnsureReadRange(offset, sizeof(Int32));
-        return _view!.ReadInt32(offset);
+        var value = _view!.ReadInt32(offset);
+        return BitConverter.IsLittleEndian ? value : BinaryPrimitives.ReverseEndianness(value);
     }
 
     /// <summary>写入 Int32（小端）</summary>
@@ -203,7 +207,7 @@ internal sealed class MmfRegion : IDisposable
     public void WriteInt32(Int64 offset, Int32 value)
     {
         EnsureWriteRange(offset, sizeof(Int32));
-        _view!.Write(offset, value);
+        _view!.Write(offset, BitConverter.IsLittleEndian ? value : BinaryPrimitives.ReverseEndianness(value));
     }
 
     /// <summary>读取单字节</summary>
