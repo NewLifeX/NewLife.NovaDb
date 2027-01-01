@@ -7,7 +7,7 @@
     <AssemblyTitle>新生命Nova数据库</AssemblyTitle>
     <Description>流星数据库</Description>
     <Company>新生命开发团队</Company>
-    <Copyright>版权所有(C) 新生命开发团队 2002~2026</Copyright>
+    <Copyright>版权所有(C) 新生命开发团队 2002~2027</Copyright>
     <VersionPrefix>1.0</VersionPrefix>
     <VersionSuffix>$([System.DateTime]::Now.ToString(`yyyy.MMdd`))</VersionSuffix>
     <Version>$(VersionPrefix).$(VersionSuffix)</Version>
