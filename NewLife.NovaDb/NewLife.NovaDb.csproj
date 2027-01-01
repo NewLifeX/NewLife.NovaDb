@@ -8,7 +8,7 @@
     <Description>A medium-to-large hybrid database infrastructure implemented in C# for the .NET platform: dual embedded/network modes, integrating relational, time-series, message queue, and NoSQL (KV) engines; NativeAOT-ready, with built-in runtime localization.</Description>
     <Company>新生命开发团队</Company>
     <Copyright>©2002-2027 新生命开发团队</Copyright>
-    <VersionPrefix>1.0</VersionPrefix>
+    <VersionPrefix>1.1</VersionPrefix>
     <VersionSuffix>$([System.DateTime]::Now.ToString(`yyyy.MMdd`))</VersionSuffix>
     <Version>$(VersionPrefix).$(VersionSuffix)</Version>
     <FileVersion>$(Version)</FileVersion>
@@ -41,7 +41,7 @@
     <RepositoryUrl>https://git.newlifex.com/NewLife/NewLife.NovaDb</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>新生命团队;X组件;NewLife;NovaDb;Database;SQL;TimeSeries;MessageQueue;KV;Embedded;Server;$(AssemblyName)</PackageTags>
-    <PackageReleaseNotes>以 C# 实现、运行于 .NET 平台的混合数据库，嵌入/服务双模；融合关系型、时序、消息队列、KV 四大引擎；本次新增 11 种语言运行时本地化、时序列式封存与预聚合查询路由、NativeAOT 支持与多架构冒烟、ADO.NET 架构表；升级 NewLife.Core 12、NewLife.Remoting 4.0、NewLife.XCode 12.3</PackageReleaseNotes>
+    <PackageReleaseNotes>新增 net11.0 目标框架，SQL 解析、值语义与元数据对齐 MySQL 方言，支持 CHANGE COLUMN、RENAME TABLE、建表内联索引、列级唯一约束与 INSERT OR REPLACE/IGNORE；列长度成为真实约束，类型名表统一驱动与 SQL 元数据输出规范类型名；查询走主键与二级索引并支持 LIMIT 下推、复合索引最左前缀、OR 索引合并、index-only COUNT、ORDER BY 免排序、ANALYZE 统计与代价选择、列裁剪和协作式取消；主键与二级索引整体落盘，二级索引改增量日志与事务批量提交，有序段分层合并、哈希索引原地扩容，批量导入吞吐提升约 7 倍；行载荷按偏移存行日志并整份内存映射按需读取，崩溃恢复改整表重建，91 万行从 446 秒降至 4.7 秒；WAL 按事务提交聚合刷盘，Full 模式批量导入快 226 倍；KV 批量写入合并落盘、自动压缩限频，压缩前快照修复压缩期写入丢失；修复小写字符串键索引查询 0 行、DROP INDEX 重建、时间列跨月跨年排序与低基数采样 NDV 等问题，统一小端字节序与固定区域性；升级 NewLife.Core 12.2.2027.101 与 NewLife.Remoting 4.2.2027.101</PackageReleaseNotes>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
