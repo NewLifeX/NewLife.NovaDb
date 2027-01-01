@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFrameworks>net45;net461;netstandard2.0;netstandard2.1;net8.0;net10.0;net11.0</TargetFrameworks>
+    <!-- NewLife.Core 12.2 传递引入 System.IO.Hashing 11.0.1，其 buildTransitive 对 net8.0 报“未测试”警告；
+         该提示仅为构建期 TFM 声明，不影响运行，抑制以保持发布构建告警干净 -->
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
     <AssemblyTitle>NewLife.NovaDb Hybrid Database</AssemblyTitle>
     <Description>A medium-to-large hybrid database infrastructure implemented in C# for the .NET platform: dual embedded/network modes, integrating relational, time-series, message queue, and NoSQL (KV) engines; NativeAOT-ready, with built-in runtime localization.</Description>
     <Company>新生命开发团队</Company>
